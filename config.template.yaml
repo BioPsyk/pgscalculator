@@ -54,6 +54,11 @@ sbayesr:
   unscale_genotype: true
   no_mcmc_bin: false
   impute_n: false
+  # Opt-in posterior QC + dual scores (scores_sbayesr.gz + scores_sbayesr_qcd.gz).
+  # Rule: drop variants with |Effect| > factor * |B| (matched sumstat beta).
+  posterior_qc:
+    enabled: false
+    effect_vs_beta_factor: 5
 
 # LDpred2 method (opt-in). Uncomment + adjust paths to enable LDpred2 alongside sBayesR.
 # When ldpred2 is listed in methods:, ldpred2.ld_dir is required (ld_meta_file may be

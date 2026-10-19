@@ -333,11 +333,47 @@ write_augmented_sumstat_for_method() {
         awk -F'\t' -v OFS='\t' '{print $0, "NA"}' "$current" > "${tmpdir}/j_final.tsv"
     fi
     local maf_col=$((ncol + 1))
+    ncol=$maf_col
 
-    # Emit: RSID, EffectAllele, OtherAllele, B, SE, Z, P, EAF, MAF, postEffect [, postp_ldpred2], benchEffect
+    # Optional posterior_qc_pass for sBayesR when qc-posteriors-sbayesr produced tables.
+    # flagged=1 → pass=0, flagged=0 → pass=1; variants without a QC row → NA.
+    local qc_pass_col=0
+    if [[ "$method" == "sbayesr" ]]; then
+        local qc_dir
+        qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_sbayesr")
+        local have_qc=0
+        for chr in $(get_chromosomes); do
+            [[ -f "${qc_dir}/chr${chr}_qc.tsv" ]] && { have_qc=1; break; }
+        done
+        if [[ $have_qc -eq 1 ]]; then
+            {
+                for chr in $(get_chromosomes); do
+                    local qf="${qc_dir}/chr${chr}_qc.tsv"
+                    [[ -f "$qf" ]] && tail -n +2 "$qf"
+                done
+            } | awk -F'\t' -v OFS='\t' '{
+                # ID B Effect flagged → geno_id, pass (1 kept / 0 flagged)
+                pass = ($4 + 0 == 1) ? 0 : 1
+                print $1, pass
+            }' | LC_ALL=C sort -t $'\t' -k1,1 > "${tmpdir}/qc_geno.tsv"
+
+            LC_ALL=C join -t $'\t' -o 1.2,2.2 "${tmpdir}/geno_to_ldref.tsv" "${tmpdir}/qc_geno.tsv" | \
+                LC_ALL=C sort -t $'\t' -k1,1 > "${tmpdir}/qc_rsid.tsv"
+
+            LC_ALL=C join -t $'\t' -a 1 -e NA -o auto "${tmpdir}/j_final.tsv" "${tmpdir}/qc_rsid.tsv" \
+                > "${tmpdir}/j_qc.tsv"
+            mv "${tmpdir}/j_qc.tsv" "${tmpdir}/j_final.tsv"
+            qc_pass_col=$((ncol + 1))
+            ncol=$qc_pass_col
+            log_info "[${method}] adding posterior_qc_pass from ${qc_dir}"
+        fi
+    fi
+
+    # Emit: RSID, EffectAllele, OtherAllele, B, SE, Z, P, EAF, MAF, postEffect [, postp_ldpred2], benchEffect [, posterior_qc_pass]
     local header="RSID\tEffectAllele\tOtherAllele\tB\tSE\tZ\tP\tEAF\tMAF\tpostEffect"
     [[ $postp_col -gt 0 ]] && header="${header}\tpostp_ldpred2"
     header="${header}\tbenchEffect"
+    [[ $qc_pass_col -gt 0 ]] && header="${header}\tposterior_qc_pass"
 
     local awk_script="${tmpdir}/emit_augmented.awk"
     {
@@ -347,7 +383,9 @@ write_augmented_sumstat_for_method() {
         printf ' OFS $%s' "$maf_col"
         printf ' OFS $%s' "$pe_col"
         [[ $postp_col -gt 0 ]] && printf ' OFS $%s' "$postp_col"
-        printf ' OFS $%s; print line }\n' "$bench_col"
+        printf ' OFS $%s' "$bench_col"
+        [[ $qc_pass_col -gt 0 ]] && printf ' OFS $%s' "$qc_pass_col"
+        printf '; print line }\n'
     } > "$awk_script"
 
     {
@@ -416,7 +454,7 @@ generate_run_summary() {
         echo "Output files:"
         
         local gz
-        for gz in scores_sbayesr.gz scores_ldpred2.gz; do
+        for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz; do
             if [[ -f "${sumstat_dir}/${gz}" ]]; then
                 local score_count
                 score_count=$(zcat "${sumstat_dir}/${gz}" | wc -l)
@@ -526,7 +564,7 @@ generate_stepwise_details() {
         fi
     fi
     local scores_primary=""
-    for gz in scores_sbayesr.gz scores_ldpred2.gz; do
+    for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz; do
         if [[ -f "${sumstat_dir}/${gz}" ]]; then
             scores_primary="${sumstat_dir}/${gz}"
             break

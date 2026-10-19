@@ -422,7 +422,7 @@ resolve_slurm_step_settings() {
     step_settings=$(parse_yaml_nested "slurm" "$step_profile" "$config_file")
     if [[ -z "$step_settings" ]]; then
         case "$step_profile" in
-            score_sbayesr|score_ldpred2)
+            score_sbayesr|score_sbayesr_qcd|score_ldpred2)
                 step_settings=$(parse_yaml_nested "slurm" "score" "$config_file")
                 ;;
         esac
@@ -526,18 +526,41 @@ migrate_filtered_dirs() {
 # Safe to call repeatedly.
 migrate_sumstat_all_step_dirs() {
     local sumstat_dir="$1"
+    local step
     for step in formatted filtered filtered_sbayesr filtered_ldpred2 \
         posteriors posteriors_ldpred2 posteriors_mapped posteriors_mapped_ldpred2 \
-        scores scores_ldpred2 scores_combined scores_combined_sbayesr scores_combined_ldpred2; do
+        posteriors_mapped_sbayesr_qcd posteriors_qc_sbayesr \
+        scores scores_sbayesr_qcd scores_ldpred2 \
+        scores_combined scores_combined_sbayesr scores_combined_sbayesr_qcd scores_combined_ldpred2; do
         migrate_sumstat_step_dir "$sumstat_dir" "$step"
     done
     migrate_filtered_dirs "$sumstat_dir"
 }
 
+# Opt-in sBayesR posterior QC (sbayesr.posterior_qc.enabled).
+sbayesr_posterior_qc_enabled() {
+    local v="${CFG_SBAYESR_POSTERIOR_QC_ENABLED:-false}"
+    case "${v,,}" in
+        true|yes|1) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+sbayesr_posterior_qc_factor() {
+    local f="${CFG_SBAYESR_POSTERIOR_QC_EFFECT_VS_BETA_FACTOR:-5}"
+    if [[ ! "$f" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        log_warn "sbayesr.posterior_qc.effect_vs_beta_factor='${f}' is invalid; using 5"
+        f=5
+    fi
+    echo "$f"
+}
+
 # Per-method work/ step directory names (Phase 1 §5 / §9).
+# sbayesr_qcd is a scoring branch of sBayesR (posterior QC), not a CFG_METHODS entry.
 method_scores_dir_name() {
     case "${1:-sbayesr}" in
         sbayesr) echo "scores" ;;
+        sbayesr_qcd) echo "scores_sbayesr_qcd" ;;
         ldpred2) echo "scores_ldpred2" ;;
         *) return 1 ;;
     esac
@@ -546,6 +569,7 @@ method_scores_dir_name() {
 method_posteriors_mapped_dir_name() {
     case "${1:-sbayesr}" in
         sbayesr) echo "posteriors_mapped" ;;
+        sbayesr_qcd) echo "posteriors_mapped_sbayesr_qcd" ;;
         ldpred2) echo "posteriors_mapped_ldpred2" ;;
         *) return 1 ;;
     esac
@@ -553,7 +577,7 @@ method_posteriors_mapped_dir_name() {
 
 method_filtered_dir_name() {
     case "${1:-sbayesr}" in
-        sbayesr) echo "filtered_sbayesr" ;;
+        sbayesr|sbayesr_qcd) echo "filtered_sbayesr" ;;
         ldpred2) echo "filtered_ldpred2" ;;
         *) return 1 ;;
     esac
@@ -562,6 +586,7 @@ method_filtered_dir_name() {
 method_scores_gz_name() {
     case "${1:-sbayesr}" in
         sbayesr) echo "scores_sbayesr.gz" ;;
+        sbayesr_qcd) echo "scores_sbayesr_qcd.gz" ;;
         ldpred2) echo "scores_ldpred2.gz" ;;
         *) return 1 ;;
     esac
@@ -722,6 +747,9 @@ discover_score_methods() {
         || method_dir_has_score_data "${sumstat_dir}/scores"; then
         found="sbayesr"
     fi
+    if method_dir_has_score_data "${work_base}/scores_sbayesr_qcd"; then
+        found="${found:+${found} }sbayesr_qcd"
+    fi
     if method_dir_has_score_data "${work_base}/scores_ldpred2"; then
         found="${found:+${found} }ldpred2"
     fi
@@ -749,10 +777,31 @@ order_discovered_methods() {
 sumstat_has_any_scores_gz() {
     local sumstat_dir="$1"
     local gz
-    for gz in scores_sbayesr.gz scores_ldpred2.gz; do
+    for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz; do
         [[ -f "${sumstat_dir}/${gz}" ]] && return 0
     done
     return 1
+}
+
+# Order discovered score branches: CFG_METHODS first, then optional sbayesr_qcd.
+order_discovered_score_methods() {
+    local discovered="$1"
+    local ordered="" m
+
+    for m in ${CFG_METHODS:-sbayesr}; do
+        if has_method "$m" "$discovered"; then
+            ordered="${ordered:+${ordered} }${m}"
+        fi
+        if [[ "$m" == "sbayesr" ]] && has_method "sbayesr_qcd" "$discovered"; then
+            ordered="${ordered:+${ordered} }sbayesr_qcd"
+        fi
+    done
+    for m in $discovered; do
+        if ! has_method "$m" "$ordered"; then
+            ordered="${ordered:+${ordered} }${m}"
+        fi
+    done
+    echo "$ordered"
 }
 
 # =============================================================================
