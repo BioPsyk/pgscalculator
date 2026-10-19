@@ -587,6 +587,7 @@ score_profile_mapped_dir() {
   local method=""
   case "$step_profile" in
     score_sbayesr|weights_sbayesr) method="sbayesr" ;;
+    score_sbayesr_qcd) method="sbayesr_qcd" ;;
     score_ldpred2) method="ldpred2" ;;
     score) method="sbayesr" ;;
     *) echo ""; return 0 ;;
@@ -598,6 +599,8 @@ score_profile_mapped_dir() {
     elif [[ -d "${outdir_host}/sumstats/${sumstat_name}/posteriors_mapped" ]]; then
       echo "${outdir_host}/sumstats/${sumstat_name}/posteriors_mapped"
     fi
+  elif [[ "$method" == "sbayesr_qcd" ]]; then
+    echo "${base}/posteriors_mapped_sbayesr_qcd"
   else
     echo "${base}/posteriors_mapped_ldpred2"
   fi
@@ -981,7 +984,7 @@ infold_host=$(realpath "${infold}")
       slurm_mem="${slurm_mem:-64g}"
       slurm_cpus="${slurm_cpus:-16}"
       slurm_time="${slurm_time:-4:00:00}"
-    elif [[ "$step_profile" == "score_sbayesr" || "$step_profile" == "score_ldpred2" || "$step_profile" == "score" ]]; then
+    elif [[ "$step_profile" == "score_sbayesr" || "$step_profile" == "score_sbayesr_qcd" || "$step_profile" == "score_ldpred2" || "$step_profile" == "score" ]]; then
       slurm_mem="${slurm_mem:-10g}"
       slurm_cpus="${slurm_cpus:-4}"
       slurm_time="${slurm_time:-0:30:00}"
@@ -1046,7 +1049,7 @@ infold_host=$(realpath "${infold}")
     steps_arg_for_task="${step_profile}"
     if [[ "$step_profile" == "sumstat" ]]; then
       steps_arg_for_task="filter-variants"
-    elif [[ "$step_profile" == "score" || "$step_profile" == "score_sbayesr" || "$step_profile" == "score_ldpred2" ]]; then
+    elif [[ "$step_profile" == "score" || "$step_profile" == "score_sbayesr" || "$step_profile" == "score_sbayesr_qcd" || "$step_profile" == "score_ldpred2" ]]; then
       steps_arg_for_task="calc-score"
     elif [[ "$step_profile" == "prep" ]]; then
       # Per-chromosome prep array: build the sBayesR variant-map partial, and
@@ -1058,7 +1061,7 @@ infold_host=$(realpath "${infold}")
         steps_arg_for_task="prep-inclusion-list,prep-inclusion-list-ldpred2"
       fi
     elif [[ "$step_profile" == "weights_sbayesr" ]]; then
-      steps_arg_for_task="calc-posteriors,format-posteriors"
+      steps_arg_for_task="calc-posteriors,format-posteriors,qc-posteriors-sbayesr"
     elif [[ "$step_profile" == "weights_benchmark" ]]; then
       steps_arg_for_task="calc-benchmark"
     fi
@@ -1074,6 +1077,9 @@ infold_host=$(realpath "${infold}")
     case "$step_profile" in
       weights_sbayesr|score_sbayesr|score)
         method_flag="--method sbayesr"
+        ;;
+      score_sbayesr_qcd)
+        method_flag="--method sbayesr_qcd"
         ;;
       score_ldpred2)
         method_flag="--method ldpred2"
@@ -1168,6 +1174,7 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
       elif [[ "$step_profile" == score* ]]; then
         local scores_subdir="scores"
         [[ "$step_profile" == "score_ldpred2" ]] && scores_subdir="scores_ldpred2"
+        [[ "$step_profile" == "score_sbayesr_qcd" ]] && scores_subdir="scores_sbayesr_qcd"
         n_scores=$(ls "${base_sumstat_out}/${scores_subdir}"/chr*.sscore 2>/dev/null | wc -l | awk '{print $1}')
         if [[ "$n_scores" -lt "$step_chr_count" ]]; then
           >&2 echo "Warning: ${step_profile} array finished but outputs are missing (continuing)."
@@ -1440,6 +1447,15 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
   if [[ "$has_score" == true ]]; then
     if has_method sbayesr "$CFG_METHODS"; then
       submit_array_for_step "score_sbayesr"
+      # Dual score branch when posterior QC produced cleaned mapped posteriors.
+      if sbayesr_posterior_qc_enabled; then
+        local _qcd_dir="${outdir_host}/sumstats/${sumstat_name}/work/posteriors_mapped_sbayesr_qcd"
+        if method_dir_has_snpres_data "$_qcd_dir"; then
+          submit_array_for_step "score_sbayesr_qcd"
+        else
+          >&2 echo "Warning: sbayesr.posterior_qc.enabled but no QC'd posteriors in ${_qcd_dir}; skipping score_sbayesr_qcd."
+        fi
+      fi
     fi
     if has_method ldpred2 "$CFG_METHODS"; then
       submit_array_for_step "score_ldpred2"

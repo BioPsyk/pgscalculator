@@ -2,7 +2,7 @@
 # pgscalculator v2 - run command
 
 declare -A STEP_GROUPS
-STEP_GROUPS=([prep]="prep-genotypes prep-ldref prep-ldref-ldpred2 prep-inclusion-list prep-inclusion-list-ldpred2" [sumstat]="format-sumstat filter-variants" [weights]="calc-posteriors format-posteriors calc-benchmark" [score]="calc-score" [finalize]="combine-scores finalize-output")
+STEP_GROUPS=([prep]="prep-genotypes prep-ldref prep-ldref-ldpred2 prep-inclusion-list prep-inclusion-list-ldpred2" [sumstat]="format-sumstat filter-variants" [weights]="calc-posteriors format-posteriors qc-posteriors-sbayesr calc-benchmark" [score]="calc-score" [finalize]="combine-scores finalize-output")
 STEP_GROUP_ORDER=("prep" "sumstat" "weights" "score" "finalize")
 
 format_elapsed() {
@@ -80,6 +80,9 @@ run_step_group() {
                     CFG_METHOD="$m" run_single_step "calc-posteriors" "$sumstat_name" || return 1
                 fi
                 CFG_METHOD="$m" run_single_step "format-posteriors" "$sumstat_name" || return 1
+                if [[ "$m" == "sbayesr" ]]; then
+                    run_single_step "qc-posteriors-sbayesr" "$sumstat_name" || return 1
+                fi
             done
             # calc-benchmark iterates active methods internally; clear CFG_METHOD
             # so it does not get pinned to the last loop value.
@@ -91,6 +94,16 @@ run_step_group() {
             local m
             for m in $methods; do
                 CFG_METHOD="$m" run_single_step "calc-score" "$sumstat_name" || { unset CFG_METHOD || true; return 1; }
+                if [[ "$m" == "sbayesr" ]] && sbayesr_posterior_qc_enabled; then
+                    local sumstat_dir qcd_dir
+                    sumstat_dir=$(get_sumstat_dir "${CFG_OUTDIR}" "$sumstat_name")
+                    qcd_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "sbayesr_qcd")
+                    if method_dir_has_snpres_data "$qcd_dir"; then
+                        CFG_METHOD="sbayesr_qcd" run_single_step "calc-score" "$sumstat_name" || { unset CFG_METHOD || true; return 1; }
+                    else
+                        log_warn "sbayesr.posterior_qc.enabled but no QC'd posteriors in ${qcd_dir}; skipping scores_sbayesr_qcd"
+                    fi
+                fi
             done
             unset CFG_METHOD || true
             return 0
@@ -140,6 +153,7 @@ run_single_step() {
         calc-ldpred2) source "${STEPS_DIR}/calc_ldpred2.sh"; run_calc_ldpred2 "$sumstat_name"; rc=$?;;
         # format-posteriors: method via CFG_METHOD / --method (default sbayesr).
         format-posteriors) source "${STEPS_DIR}/format_posteriors.sh"; run_format_posteriors "$sumstat_name" "" "${CFG_METHOD:-sbayesr}"; rc=$?;;
+        qc-posteriors-sbayesr) source "${STEPS_DIR}/qc_posteriors_sbayesr.sh"; run_qc_posteriors_sbayesr "$sumstat_name" ""; rc=$?;;
         calc-score) source "${STEPS_DIR}/calc_score.sh"; run_calc_score "$sumstat_name" "" "${CFG_METHOD:-sbayesr}"; rc=$?;;
         combine-scores) source "${STEPS_DIR}/combine_scores.sh"; run_combine_scores "$sumstat_name"; rc=$?;;
         finalize-output) source "${STEPS_DIR}/finalize_output.sh"; run_finalize_output "$sumstat_name"; rc=$?;;

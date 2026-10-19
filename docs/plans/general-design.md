@@ -415,8 +415,32 @@ per submission via `methods:` in config or `--methods` on the CLI (`sbayesr`,
 
 | Track | Prep | Per-sumstat filter dir | Weights step | Mapped posteriors dir |
 |-------|------|------------------------|--------------|------------------------|
-| sBayesR | `prep-ldref`, `prep-inclusion-list` | `work/filtered_sbayesr/` (legacy: `work/filtered/`) | `calc-posteriors` + `format-posteriors` (chr arrays) | `work/posteriors_mapped/` |
+| sBayesR | `prep-ldref`, `prep-inclusion-list` | `work/filtered_sbayesr/` (legacy: `work/filtered/`) | `calc-posteriors` + `format-posteriors` (+ optional `qc-posteriors-sbayesr`) | `work/posteriors_mapped/` |
 | LDpred2 | `prep-ldref-ldpred2`, `prep-inclusion-list-ldpred2` | `work/filtered_ldpred2/` | `calc-ldpred2` + `format-posteriors` (single genome-wide job) | `work/posteriors_mapped_ldpred2/` |
+
+#### sBayesR posterior QC and dual scores (opt-in)
+
+When `sbayesr.posterior_qc.enabled: true`, after `format-posteriors` the pipeline runs
+`qc-posteriors-sbayesr` and produces a second scoring branch:
+
+1. **Variant QC** on mapped sBayesR posteriors: flag SNPs with
+   `|Effect| > factor · |B|` (default `factor: 5`, from the matched sumstat beta).
+   Original `work/posteriors_mapped/` is left unchanged; kept variants are written to
+   `work/posteriors_mapped_sbayesr_qcd/`. Per-chr QC tables and a summary live under
+   `work/posteriors_qc_sbayesr/`.
+2. **Dual scoring (approach A):** two separate `calc-score` runs — one on full mapped
+   posteriors → `work/scores/` / `scores_sbayesr.gz`, one on QC'd posteriors →
+   `work/scores_sbayesr_qcd/` / `scores_sbayesr_qcd.gz`. Same chrom-parallel pattern as
+   existing method scores (safer than a multi-column single plink pass).
+3. **`augmented_sbayesr.gz`** gains column `posterior_qc_pass` (`1` kept, `0` flagged,
+   `NA` if the variant had no posterior).
+
+Default is `enabled: false` (bit-identical to runs without QC). LDpred2 has no QC
+branch in this version; naming stays method-explicit (`*_sbayesr*`) so an LDpred2
+QC path can be added later without reviving generic `scores.gz` aliases.
+
+There are **no** back-compat symlinks `scores.gz` / `bench_score.gz` /
+`augmented_sumstat.gz` — use the per-method filenames directly.
 
 LDpred2 prep steps are **opt-in**: they run when `ldpred2.ld_dir` is set. The user-facing
 `variant_map.gz` remains the sBayesR-shaped map; LDpred2-specific mapping is in
@@ -453,15 +477,13 @@ outputs (`augmented_sbayesr.gz`, `scores_sbayesr.gz`) are independent and unaffe
 
 ```
 <outdir>/sumstats/<sumstat_name>/
-├── augmented_sbayesr.gz     # User output: sBayesR augmented sumstat (its variant set)
-├── augmented_ldpred2.gz     # User output: LDpred2 augmented sumstat (its variant set; when run)
-├── augmented_sumstat.gz     # Symlink → augmented_sbayesr.gz (back-compat)
-├── scores_sbayesr.gz        # User output: sBayesR PGS scores
+├── augmented_sbayesr.gz     # User output: sBayesR augmented sumstat (+ posterior_qc_pass when QC on)
+├── augmented_ldpred2.gz     # User output: LDpred2 augmented sumstat (when run)
+├── scores_sbayesr.gz        # User output: sBayesR PGS scores (full posteriors)
+├── scores_sbayesr_qcd.gz    # User output: sBayesR PGS after posterior QC (when enabled)
 ├── scores_ldpred2.gz        # User output: LDpred2 PGS scores (when method run)
-├── scores.gz                # Symlink → scores_sbayesr.gz (sBayesR-only / back-compat)
 ├── bench_score_sbayesr.gz   # User output: sBayesR benchmark PGS scores
 ├── bench_score_ldpred2.gz   # User output: LDpred2 benchmark PGS scores (when run)
-├── bench_score.gz           # Symlink → bench_score_sbayesr.gz (back-compat)
 ├── variant_map.gz           # User output: variant map (RSID as col1; sBayesR map)
 ├── details/                 # Run metadata (steps.tsv, config copy, run summary)
 │   └── ldpred2/             #   LDpred2 diagnostics (summary.tsv, chains.png; when run)
@@ -472,24 +494,28 @@ outputs (`augmented_sbayesr.gz`, `scores_sbayesr.gz`) are independent and unaffe
     ├── filtered_ldpred2/    #   Per-chr filtered + matched (LDpred2)
     ├── posteriors/          #   Per-chr sBayesR posteriors
     ├── posteriors_ldpred2/  #   LDpred2 genome-wide .snpRes
-    ├── posteriors_mapped/   #   sBayesR mapped posteriors
+    ├── posteriors_mapped/   #   sBayesR mapped posteriors (full)
+    ├── posteriors_mapped_sbayesr_qcd/  # sBayesR mapped posteriors after QC (when enabled)
+    ├── posteriors_qc_sbayesr/          # QC tables / summary (when enabled)
     ├── posteriors_mapped_ldpred2/
-    ├── scores/              #   Per-chr sBayesR score files
+    ├── scores/              #   Per-chr sBayesR score files (full; legacy dir name)
+    ├── scores_sbayesr_qcd/  #   Per-chr sBayesR QC'd score files
     ├── scores_ldpred2/      #   Per-chr LDpred2 score files
     ├── benchmark_sbayesr/   #   sBayesR benchmark work (per-chr pruning, scoring)
     ├── benchmark_ldpred2/   #   LDpred2 benchmark work
     ├── scores_combined_sbayesr/
+    ├── scores_combined_sbayesr_qcd/
     └── scores_combined_ldpred2/
 ```
 
 Only user-facing output files are at the sumstat root level. All intermediate and working data is under `work/`.
+Legacy aliases `scores.gz` / `bench_score.gz` / `augmented_sumstat.gz` are **not** created.
 
 ### augmented_&lt;method&gt;.gz (per method)
 
 Finalize writes **one self-contained augmented file per posterior method** —
 `augmented_sbayesr.gz`, `augmented_ldpred2.gz` — rather than a single combined file with
-`postEffect_<method>` columns. `augmented_sumstat.gz` is a back-compat **symlink** to
-`augmented_sbayesr.gz`.
+`postEffect_<method>` columns.
 
 Each file is **restricted to its own method's variant set** (the variants in that
 method's LD reference that survived filtering/matching), keyed by `RSID` so users can
@@ -505,7 +531,7 @@ set.
 
 ```
 # augmented_sbayesr.gz:
-RSID  EffectAllele  OtherAllele  B  SE  Z  P  EAF  MAF  postEffect  benchEffect
+RSID  EffectAllele  OtherAllele  B  SE  Z  P  EAF  MAF  postEffect  benchEffect  [posterior_qc_pass]
 
 # augmented_ldpred2.gz (adds the LDpred2 posterior inclusion probability):
 RSID  EffectAllele  OtherAllele  B  SE  Z  P  EAF  MAF  postEffect  postp_ldpred2  benchEffect
@@ -527,10 +553,11 @@ with the variant_map base table. The method's posteriors, benchmark effects, and
 joined subsequently. No intermediate `sumstat_augmented.tsv.gz` is needed. Memory stays
 low and independent of the original sumstat size.
 
-### scores_sbayesr.gz / scores_ldpred2.gz
+### scores_sbayesr.gz / scores_sbayesr_qcd.gz / scores_ldpred2.gz
 
-One gzipped score file per posterior method (v2.2). For sBayesR-only runs,
-`scores.gz` is a symlink to `scores_sbayesr.gz`.
+One gzipped score file per posterior method (v2.2). When sBayesR posterior QC is
+enabled, `scores_sbayesr_qcd.gz` is also written (variants failing
+`|Effect| > factor · |B|` excluded from scoring).
 
 **Schema (each file):**
 ```
@@ -548,7 +575,7 @@ Benchmark PGS score output (observed GWAS effects, LD-pruned + MAF-filtered), pr
 **per method** — `bench_score_sbayesr.gz`, `bench_score_ldpred2.gz` — because each
 method's benchmark is restricted to that method's LD-reference variant set (so the
 benchmark is a like-for-like P+T comparison within the same variant universe as the
-Bayesian score it is judged against). `bench_score.gz` is a back-compat **symlink** to
+Bayesian score it is judged against).
 `bench_score_sbayesr.gz`.
 
 **Schema (each file):**
@@ -635,7 +662,7 @@ Only at final output time, combine per-chromosome files into consolidated output
 > pipeline is run **once per posterior method**, each time restricted to that method's
 > variant set and its own matched files / mapped posteriors / benchmark, emitting
 > `augmented_<method>.gz` (sBayesR: 11 cols; LDpred2: +`postp_ldpred2`). `augmented_sumstat.gz`
-> / `bench_score.gz` are back-compat symlinks to the sBayesR files. See the
+> / `bench_score.gz` are legacy names only (not created). See the
 > **augmented_&lt;method&gt;.gz (per method)** subsection under "Output files (v2)" above for
 > the authoritative current schema. Where this section says `work/benchmark/` or
 > `posteriors_mapped/`, read the per-method equivalents (`work/benchmark_<method>/`,
@@ -942,6 +969,6 @@ The driver job:
   during prep; variant filtering uses only ID-based inclusion lists (`ss`, `ld`, `gt`).
 - Conversions to/from LD reference and genotype IDs only use the mapfile.
 - Final output includes the full mapfile (`variant_map.gz`) with both position columns.
-- Output files (v2.2): one `augmented_<method>.gz` **per posterior method** (restricted to that method's LD-ref variant set), each with RSID + sumstat effect columns + EAF + MAF + postEffect (+ `postp_ldpred2` for LDpred2) + benchEffect inside; `augmented_sumstat.gz` symlinks to the sBayesR file. `scores_<method>.gz` has IID and score columns; `bench_score_<method>.gz` has per-method benchmark scores; `variant_map.gz` has RSID (liftover-derived) as col1 and **all LD ref liftover variants**, with genotype/sumstat columns NA where no match.
+- Output files (v2.2): one `augmented_<method>.gz` **per posterior method** (restricted to that method's LD-ref variant set), each with RSID + sumstat effect columns + EAF + MAF + postEffect (+ `postp_ldpred2` for LDpred2) + benchEffect (+ `posterior_qc_pass` for sBayesR when QC enabled). `scores_sbayesr.gz` / optional `scores_sbayesr_qcd.gz` / `scores_ldpred2.gz`; `bench_score_<method>.gz`; `variant_map.gz` has RSID (liftover-derived) as col1 and **all LD ref liftover variants**, with genotype/sumstat columns NA where no match. No back-compat `scores.gz` / `augmented_sumstat.gz` aliases.
 - Scoring uses posteriors file only (no separate inclusion list for scoring).
 - Benchmark: LD pruning + MAF filter + plink --score with observed effects; benchmark weights/scores as in v1-style.

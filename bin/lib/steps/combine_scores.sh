@@ -86,7 +86,7 @@ run_combine_scores() {
 
     if [[ -n "$method" ]]; then
         case "$method" in
-            sbayesr|ldpred2) ;;
+            sbayesr|sbayesr_qcd|ldpred2) ;;
             *)
                 log_error "Invalid combine-scores method: '${method}'"
                 return 1
@@ -102,7 +102,7 @@ run_combine_scores() {
         log_error "No per-chromosome score files found. Run calc-score first."
         return 1
     fi
-    ordered=$(order_discovered_methods "$discovered")
+    ordered=$(order_discovered_score_methods "$discovered")
     log_info "Combining scores for method(s): ${ordered}"
 
     for m in $ordered; do
