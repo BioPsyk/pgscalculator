@@ -119,11 +119,14 @@ run_calc_score() {
             continue
         fi
         
-        # Check if chr already processed
-        if [[ -f "${step_dir}/chr${chr}.sscore" ]]; then
+        # Check if chr already processed. --force recomputes named scores.
+        if [[ -f "${step_dir}/chr${chr}.sscore" ]] && [[ "${FORCE:-0}" -ne 1 ]]; then
             log_debug "chr${chr} already scored, skipping"
             ((success_count++))
             continue
+        fi
+        if [[ "${FORCE:-0}" -eq 1 ]]; then
+            rm -f "${step_dir}/chr${chr}.sscore"
         fi
         
         log_substep "Scoring chromosome ${chr}"

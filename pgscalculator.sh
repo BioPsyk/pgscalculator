@@ -20,7 +20,14 @@ function general_usage(){
   echo "  -o <dir>          Path to output directory (overrides config)"
   echo "  --methods <list>  Active posterior methods: sbayesr, ldpred2, or both"
   echo "                   (comma-separated; overrides config methods:)"
-  echo "  --force           Force re-run of steps even if already completed"
+  echo "  --sbayesr-posteriors   Run sBayesR posteriors"
+  echo "  --sbayesr-scores       Run sBayesR PGS scores"
+  echo "  --sbayesr-benchmark    Run the sBayesR P+T benchmark"
+  echo "  --sbayesr-qc           Run sBayesR posterior QC and scores_sbayesr_qcd"
+  echo "  --ldpred2-posteriors   Run LDpred2 posteriors"
+  echo "  --ldpred2-scores       Run LDpred2 PGS scores"
+  echo "  --ldpred2-benchmark    Run the LDpred2 P+T benchmark"
+  echo "  --force           Re-run the steps and products named in this command"
   echo "  --sbatch          Submit as SLURM job using sbatch settings from config"
   echo "                   For per-sumstat steps (sumstat/weights/score), this submits a"
   echo "                   lightweight *driver job* that runs sumstat and launches/monitors"
@@ -34,8 +41,12 @@ function general_usage(){
   echo "Step groups:"
   echo "  prep        Run prep steps (genotypes, ldref, inclusion-list)"
   echo "  sumstat     Format and filter sumstat"
-  echo "  weights     Posterior weights per active method (sBayesR array + LDpred2 single job + benchmark)"
-  echo "  score       Calculate PGS scores (one array per active method)"
+  echo "  weights     Legacy: posterior weights and benchmark for --methods"
+  echo "  score       Legacy: PGS scores for --methods"
+  echo ""
+  echo "Product flags replace weights and score. Only the products you name are run."
+  echo "--force re-runs those products. Re-running posteriors removes that method's"
+  echo "existing scores. Finalize writes only the methods named in this command."
   echo ""
  echo "Config file (config.yaml) should contain:"
  echo "  lddir: /path/to/band_ukb_10k_hm3"
@@ -65,8 +76,18 @@ function general_usage(){
   echo "  # Step 1: Run prep (once per project)"
   echo "  ./pgscalculator.sh --config config.yaml --steps prep"
  echo ""
-  echo "  # Step 2: Run per-sumstat steps"
-  echo "  ./pgscalculator.sh --config config.yaml --steps sumstat,weights,score,finalize -i /path/to/sumstat_814"
+  echo "  # Step 2: Posteriors and scores, no benchmark"
+  echo "  ./pgscalculator.sh --config config.yaml --steps sumstat,finalize \\"
+  echo "    --sbayesr-posteriors --sbayesr-scores --ldpred2-posteriors --ldpred2-scores \\"
+  echo "    -i /path/to/sumstat_814"
+  echo ""
+  echo "  # Later: add benchmarks without rerunning posteriors"
+  echo "  ./pgscalculator.sh --config config.yaml --steps finalize \\"
+  echo "    --sbayesr-benchmark --ldpred2-benchmark -i /path/to/sumstat_814"
+  echo ""
+  echo "  # Redo LDpred2 posteriors only (removes scores_ldpred2.gz; leaves sBayesR)"
+  echo "  ./pgscalculator.sh --config config.yaml --steps finalize \\"
+  echo "    --ldpred2-posteriors --force -i /path/to/sumstat_814"
  echo ""
   echo "  # Or submit as SLURM jobs"
   echo "  ./pgscalculator.sh --config config.yaml --steps prep --sbatch"
@@ -93,6 +114,7 @@ steps_arg=""
 chromosomes_override=""
 methods_cli=""
 method_override=""
+product_tokens=""
 devmode=""
 force_mode=""
 skip_prep=false
@@ -144,6 +166,16 @@ while [ $i -lt ${#paramarray[@]} ]; do
       methods_cli="${paramarray[$((i+1))]}"
       i=$((i+2))
       ;;
+    --sbayesr-posteriors|--sbayesr-scores|--sbayesr-benchmark|--sbayesr-qc|--ldpred2-posteriors|--ldpred2-scores|--ldpred2-benchmark)
+      _prod_flag="${paramarray[$i]#--}"
+      _prod_method="${_prod_flag%%-*}"
+      _prod_name="${_prod_flag#*-}"
+      _prod_token="${_prod_method}:${_prod_name}"
+      if [[ " ${product_tokens} " != *" ${_prod_token} "* ]]; then
+        product_tokens="${product_tokens:+${product_tokens} }${_prod_token}"
+      fi
+      i=$((i+1))
+      ;;
     --method)
       method_override="${paramarray[$((i+1))]}"
       i=$((i+2))
@@ -182,7 +214,7 @@ if [[ ! -f "$config_file" ]]; then
   exit 1
 fi
 
-if [[ -z "$steps_arg" ]]; then
+if [[ -z "$steps_arg" && -z "$product_tokens" ]]; then
   >&2 echo "Error: --steps is required"
   >&2 echo ""
   >&2 echo "Available steps:"
@@ -204,7 +236,23 @@ config_file_host=$(realpath "$config_file")
 # Load config + resolve active methods (CLI --methods overrides config methods:)
 parse_config "$config_file_host"
 load_active_methods "$methods_cli" "$config_file_host"
+init_product_selection "$product_tokens"
+if [[ "${CFG_PRODUCT_MODE}" == "explicit" ]]; then
+  echo "Products: ${CFG_PRODUCTS}"
+fi
 echo "Active methods: $(methods_to_csv "$CFG_METHODS")"
+if [[ "${CFG_PRODUCT_MODE}" == "explicit" ]]; then
+  if steps_have_token "$steps_arg" weights || steps_have_token "$steps_arg" score; then
+    >&2 echo "Error: --sbayesr-* / --ldpred2-* flags replace --steps weights and --steps score."
+    >&2 echo "Name the products on the command line, and keep prep, sumstat, and finalize in --steps."
+    exit 1
+  fi
+  if steps_have_token "$steps_arg" prep; then
+    >&2 echo "Error: product flags are not used with --steps prep."
+    >&2 echo "Prep still follows methods: in the config (or --methods)."
+    exit 1
+  fi
+fi
 
 ################################################################################
 # Parse config file (simple YAML parsing with awk)
@@ -613,7 +661,7 @@ if [[ "$driver_run" == true ]]; then
   #   --steps score
   #   --steps sumstat,posteriors,score
   # Order is enforced: sumstat -> posteriors -> score
-  if [[ -z "${steps_arg:-}" ]]; then
+  if [[ -z "${steps_arg:-}" && "${CFG_PRODUCT_MODE:-legacy}" != "explicit" ]]; then
     >&2 echo "Error: --_driver-run requires --steps (prep, sumstat, weights, score, finalize, or combinations thereof)"
     exit 1
   fi
@@ -645,7 +693,7 @@ if [[ "$driver_run" == true ]]; then
     >&2 echo "Error: prep must be run on its own (do not include prep with other steps in driver jobs)"
     exit 1
   fi
-  if [[ "$has_prep" != true && "$has_sumstat" != true && "$has_weights" != true && "$has_score" != true && "$has_finalize" != true ]]; then
+  if [[ "$has_prep" != true && "$has_sumstat" != true && "$has_weights" != true && "$has_score" != true && "$has_finalize" != true && "${CFG_PRODUCT_MODE:-legacy}" != "explicit" ]]; then
     >&2 echo "Error: --_driver-run requires --steps to include prep and/or sumstat/weights/score/finalize"
     exit 1
   fi
@@ -1061,7 +1109,17 @@ infold_host=$(realpath "${infold}")
         steps_arg_for_task="prep-inclusion-list,prep-inclusion-list-ldpred2"
       fi
     elif [[ "$step_profile" == "weights_sbayesr" ]]; then
-      steps_arg_for_task="calc-posteriors,format-posteriors,qc-posteriors-sbayesr"
+      if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+        steps_arg_for_task=""
+        if product_enabled sbayesr posteriors; then
+          steps_arg_for_task="calc-posteriors,format-posteriors"
+        fi
+        if product_enabled sbayesr qc; then
+          steps_arg_for_task="${steps_arg_for_task:+${steps_arg_for_task},}qc-posteriors-sbayesr"
+        fi
+      else
+        steps_arg_for_task="calc-posteriors,format-posteriors,qc-posteriors-sbayesr"
+      fi
     elif [[ "$step_profile" == "weights_benchmark" ]]; then
       steps_arg_for_task="calc-benchmark"
     fi
@@ -1071,7 +1129,7 @@ infold_host=$(realpath "${infold}")
     [[ -n "$outdir" ]] && run_cmd="${run_cmd} -o ${outdir}"
     [[ -n "$devmode" ]] && run_cmd="${run_cmd} -d"
     [[ -n "$force_mode" ]] && run_cmd="${run_cmd} --force"
-    run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS")"
+    run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS")$(product_cli_suffix)"
 
     local method_flag=""
     case "$step_profile" in
@@ -1220,7 +1278,7 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
     [[ -n "$outdir" ]] && run_cmd="${run_cmd} -o ${outdir}"
     [[ -n "$devmode" ]] && run_cmd="${run_cmd} -d"
     [[ -n "$force_mode" ]] && run_cmd="${run_cmd} --force"
-    run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS") --method ldpred2"
+    run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS")$(product_cli_suffix) --method ldpred2"
 
     sbatch_args=(--parsable)
     sbatch_args+=(--mem="${slurm_mem}")
@@ -1281,20 +1339,50 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
     # .sscore output of the score arrays (work/scores*/chr*.sscore), NOT the
     # combined .gz (which we are about to create). Fall back to accepting an
     # already-combined scores_*.gz for finalize re-runs.
-    local _m _scores_subdir _have_scores=0
-    for _m in ${CFG_METHODS:-sbayesr}; do
-      _scores_subdir="scores"
-      [[ "$_m" == "ldpred2" ]] && _scores_subdir="scores_ldpred2"
-      if ls "${base_sumstat_out}/work/${_scores_subdir}"/chr*.sscore >/dev/null 2>&1; then
+    local _m _scores_subdir _have_scores=0 _mapped _branch _branch_dir
+    if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+      for _m in $(product_methods); do
+        if product_enabled "$_m" scores; then
+          _branch="$_m"
+          _branch_dir=$(method_scores_dir_name "$_branch")
+          if ! ls "${base_sumstat_out}/work/${_branch_dir}"/chr*.sscore >/dev/null 2>&1 \
+            && [[ ! -f "${base_sumstat_out}/$(method_scores_gz_name "$_branch")" ]]; then
+            >&2 echo "Error: cannot finalize ${_m} scores: no per-chromosome scores and no $(method_scores_gz_name "$_branch")"
+            exit 1
+          fi
+        fi
+        if [[ "$_m" == "sbayesr" ]] && product_enabled sbayesr qc; then
+          if ! ls "${base_sumstat_out}/work/scores_sbayesr_qcd"/chr*.sscore >/dev/null 2>&1 \
+            && [[ ! -f "${base_sumstat_out}/scores_sbayesr_qcd.gz" ]]; then
+            >&2 echo "Error: cannot finalize sBayesR QC scores: no scores_sbayesr_qcd outputs"
+            exit 1
+          fi
+        fi
+        if ! product_enabled "$_m" scores && ! { [[ "$_m" == "sbayesr" ]] && product_enabled sbayesr qc; }; then
+          _mapped=$(get_method_posteriors_mapped_dir "$base_sumstat_out" "$_m")
+          if ! ls "${_mapped}"/chr*.snpRes >/dev/null 2>&1 \
+            && [[ ! -f "${base_sumstat_out}/$(method_augmented_gz_name "$_m")" ]]; then
+            >&2 echo "Error: cannot finalize ${_m}: no mapped posteriors under ${_mapped}"
+            exit 1
+          fi
+        fi
         _have_scores=1
-        break
+      done
+    else
+      for _m in ${CFG_METHODS:-sbayesr}; do
+        _scores_subdir="scores"
+        [[ "$_m" == "ldpred2" ]] && _scores_subdir="scores_ldpred2"
+        if ls "${base_sumstat_out}/work/${_scores_subdir}"/chr*.sscore >/dev/null 2>&1; then
+          _have_scores=1
+          break
+        fi
+      done
+      if [[ "$_have_scores" -eq 0 ]] && ! sumstat_has_any_scores_gz "$base_sumstat_out"; then
+        >&2 echo "Error: cannot run finalize: no per-chromosome scores (work/scores*/chr*.sscore)"
+        >&2 echo "and no combined scores_*.gz under ${base_sumstat_out}/"
+        >&2 echo "Run the score step first (e.g. --steps score,finalize)."
+        exit 1
       fi
-    done
-    if [[ "$_have_scores" -eq 0 ]] && ! sumstat_has_any_scores_gz "$base_sumstat_out"; then
-      >&2 echo "Error: cannot run finalize: no per-chromosome scores (work/scores*/chr*.sscore)"
-      >&2 echo "and no combined scores_*.gz under ${base_sumstat_out}/"
-      >&2 echo "Run the score step first (e.g. --steps score,finalize)."
-      exit 1
     fi
 
     step_settings=$(parse_yaml_nested "slurm" "finalize" "$config_file_host")
@@ -1323,7 +1411,7 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
     [[ -n "$outdir" ]] && run_cmd="${run_cmd} -o ${outdir}"
     [[ -n "$devmode" ]] && run_cmd="${run_cmd} -d"
     [[ -n "$force_mode" ]] && run_cmd="${run_cmd} --force"
-    run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS")"
+    run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS")$(product_cli_suffix)"
 
     sbatch_args=(--parsable)
     sbatch_args+=(--mem="${slurm_mem}")
@@ -1374,7 +1462,7 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
   [[ -n "$outdir" ]] && run_base="${run_base} -o ${outdir}"
   [[ -n "$devmode" ]] && run_base="${run_base} -d"
   [[ -n "$force_mode" ]] && run_base="${run_base} --force"
-  run_base="${run_base} --methods $(methods_to_csv "$CFG_METHODS")"
+  run_base="${run_base} --methods $(methods_to_csv "$CFG_METHODS")$(product_cli_suffix)"
 
   if [[ "$has_prep" == true ]]; then
     echo "Running prep-genotypes and prep-ldref inside driver job..."
@@ -1435,7 +1523,47 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
       exit 1
     fi
   fi
-  if [[ "$has_weights" == true ]]; then
+  if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+    # Missing filter/format is a prerequisite, not part of --force.
+    _need_filter=0
+    for _pm in $(product_methods); do
+      _fdir=$(get_method_filtered_dir "${outdir_host}/sumstats/${sumstat_name}" "$_pm")
+      if ! ls "${_fdir}"/chr*_filtered.tsv >/dev/null 2>&1; then
+        _need_filter=1
+      fi
+    done
+    if [[ "$has_sumstat" != true && "$_need_filter" -eq 1 ]]; then
+      echo "Filtered sumstat missing for a requested product; running format and filter without --force..."
+      _saved_force="${force_mode:-}"
+      force_mode=""
+      eval "${run_base/--force/} --steps format-sumstat"
+      submit_array_for_step "sumstat"
+      force_mode="$_saved_force"
+    fi
+    if product_enabled sbayesr posteriors || product_enabled sbayesr qc; then
+      submit_array_for_step "weights_sbayesr"
+    fi
+    if product_enabled ldpred2 posteriors; then
+      submit_single_job_for_step "weights_ldpred2"
+    fi
+    if product_enabled sbayesr benchmark || product_enabled ldpred2 benchmark; then
+      submit_array_for_step "weights_benchmark"
+    fi
+    if product_enabled sbayesr scores; then
+      submit_array_for_step "score_sbayesr"
+    fi
+    if product_enabled sbayesr qc; then
+      _qcd_dir="${outdir_host}/sumstats/${sumstat_name}/work/posteriors_mapped_sbayesr_qcd"
+      if method_dir_has_snpres_data "$_qcd_dir"; then
+        submit_array_for_step "score_sbayesr_qcd"
+      else
+        >&2 echo "Warning: --sbayesr-qc produced no QC'd posteriors in ${_qcd_dir}; skipping score_sbayesr_qcd."
+      fi
+    fi
+    if product_enabled ldpred2 scores; then
+      submit_array_for_step "score_ldpred2"
+    fi
+  elif [[ "$has_weights" == true ]]; then
     if has_method sbayesr "$CFG_METHODS"; then
       submit_array_for_step "weights_sbayesr"
     fi
@@ -1444,12 +1572,12 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
     fi
     submit_array_for_step "weights_benchmark"
   fi
-  if [[ "$has_score" == true ]]; then
+  if [[ "${CFG_PRODUCT_MODE:-legacy}" != "explicit" && "$has_score" == true ]]; then
     if has_method sbayesr "$CFG_METHODS"; then
       submit_array_for_step "score_sbayesr"
       # Dual score branch when posterior QC produced cleaned mapped posteriors.
       if sbayesr_posterior_qc_enabled; then
-        local _qcd_dir="${outdir_host}/sumstats/${sumstat_name}/work/posteriors_mapped_sbayesr_qcd"
+        _qcd_dir="${outdir_host}/sumstats/${sumstat_name}/work/posteriors_mapped_sbayesr_qcd"
         if method_dir_has_snpres_data "$_qcd_dir"; then
           submit_array_for_step "score_sbayesr_qcd"
         else
@@ -1484,7 +1612,7 @@ if [[ "$use_sbatch" == true ]]; then
   slurm_reservation=$(parse_yaml_nested "slurm" "reservation" "$config_file_host")
 
   # Enforce: prep must be run on its own
-  if [[ -z "${steps_arg:-}" ]]; then
+  if [[ -z "${steps_arg:-}" && "${CFG_PRODUCT_MODE:-legacy}" != "explicit" ]]; then
     >&2 echo "Error: --sbatch requires --steps"
     exit 1
   fi
@@ -1603,12 +1731,16 @@ if [[ "$use_sbatch" == true ]]; then
   log_dir="${outdir_host}/sumstats/${sumstat_name}/logs/slurm"
   mkdir -p "$log_dir"
 
-  run_cmd="${project_dir}/pgscalculator.sh --config ${config_file_host} --steps ${steps_arg} -i ${infold} --_driver-run"
+  if [[ -n "${steps_arg:-}" ]]; then
+    run_cmd="${project_dir}/pgscalculator.sh --config ${config_file_host} --steps ${steps_arg} -i ${infold} --_driver-run"
+  else
+    run_cmd="${project_dir}/pgscalculator.sh --config ${config_file_host} -i ${infold} --_driver-run"
+  fi
   [[ -n "$outdir" ]] && run_cmd="${run_cmd} -o ${outdir}"
   [[ -n "$devmode" ]] && run_cmd="${run_cmd} -d"
   [[ -n "$force_mode" ]] && run_cmd="${run_cmd} --force"
   [[ "$do_cleanup" == true ]] && run_cmd="${run_cmd} --cleanup"
-  run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS")"
+  run_cmd="${run_cmd} --methods $(methods_to_csv "$CFG_METHODS")$(product_cli_suffix)"
 
   sbatch_args=(--parsable)
   sbatch_args+=(--mem="${slurm_mem}")
@@ -1684,7 +1816,7 @@ fi
 # Input sumstat: required for non-prep steps
   if [[ -z "$infold" ]] && [[ "$steps_arg" != "prep" ]]; then
   # Check if we're only running prep
-  if [[ -z "$steps_arg" ]] || [[ "$steps_arg" == *"sumstat"* ]] || [[ "$steps_arg" == *"weights"* ]] || [[ "$steps_arg" == *"score"* ]]; then
+  if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]] || [[ -z "$steps_arg" ]] || [[ "$steps_arg" == *"sumstat"* ]] || [[ "$steps_arg" == *"weights"* ]] || [[ "$steps_arg" == *"score"* ]] || [[ "$steps_arg" == *"finalize"* ]]; then
     >&2 echo "Error: -i (sumstat input) is required for non-prep steps"
     exit 1
   fi
@@ -1750,6 +1882,10 @@ else
   done
 fi
 
+if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+  needs_prep_check=1
+fi
+
 if [[ "$needs_prep_check" -eq 1 ]]; then
   # Non-prep steps require prep to be completed. Use `if ! var=$(...)` so a
   # non-zero return surfaces the guidance below instead of being swallowed by
@@ -1806,6 +1942,8 @@ fi
 # Determine steps to run
 ################################################################################
 if [[ -n "$steps_arg" ]]; then
+  run_all=false
+elif [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
   run_all=false
 else
   run_all=true
@@ -1949,7 +2087,11 @@ if [[ "$run_all" == true ]]; then
     cli_cmd="${cli_cmd} --sumstat ${sumstat_name}"
   fi
 else
-  cli_cmd="/pgscalculator/bin/pgscalculator run --steps ${steps_arg} --config ${config_yaml_container}"
+  if [[ -n "$steps_arg" ]]; then
+    cli_cmd="/pgscalculator/bin/pgscalculator run --steps ${steps_arg} --config ${config_yaml_container}"
+  else
+    cli_cmd="/pgscalculator/bin/pgscalculator run --config ${config_yaml_container}"
+  fi
   if [[ -n "$sumstat_name" ]]; then
     cli_cmd="${cli_cmd} --sumstat ${sumstat_name}"
   fi
@@ -1966,7 +2108,7 @@ if [[ -n "$force_mode" ]]; then
   cli_cmd="${cli_cmd} ${force_mode}"
 fi
 
-cli_cmd="${cli_cmd} --methods $(methods_to_csv "$CFG_METHODS")"
+cli_cmd="${cli_cmd} --methods $(methods_to_csv "$CFG_METHODS")$(product_cli_suffix)"
 if [[ -n "$method_override" ]]; then
   cli_cmd="${cli_cmd} --method ${method_override}"
 fi

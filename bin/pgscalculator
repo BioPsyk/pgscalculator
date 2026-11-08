@@ -64,6 +64,10 @@ OPTIONS:
                         steps. Default: sbayesr.
     --methods LIST      Active posterior methods for this run (sbayesr, ldpred2, or
                         comma-separated both). Overrides config methods:.
+    --sbayesr-posteriors, --sbayesr-scores, --sbayesr-benchmark, --sbayesr-qc
+    --ldpred2-posteriors, --ldpred2-scores, --ldpred2-benchmark
+                        Run only these products. --force re-runs the named ones.
+                        Re-running posteriors removes that method's score files.
     --force             Force re-run of steps even if already completed
     --verbose           Enable verbose output
     --dry-run           Show what would be done without executing
@@ -527,6 +531,7 @@ parse_args() {
     MAF_THRESHOLD=""
     METHOD=""
     METHODS=""
+    PRODUCT_TOKENS=""
     
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -569,6 +574,14 @@ parse_args() {
             --methods)
                 METHODS="$2"
                 shift 2
+                ;;
+            --sbayesr-posteriors|--sbayesr-scores|--sbayesr-benchmark|--sbayesr-qc|--ldpred2-posteriors|--ldpred2-scores|--ldpred2-benchmark)
+                local _prod_flag="${1#--}"
+                local _prod_token="${_prod_flag%%-*}:${_prod_flag#*-}"
+                if [[ " ${PRODUCT_TOKENS} " != *" ${_prod_token} "* ]]; then
+                    PRODUCT_TOKENS="${PRODUCT_TOKENS:+${PRODUCT_TOKENS} }${_prod_token}"
+                fi
+                shift
                 ;;
             --verbose|-v)
                 VERBOSE=1
@@ -632,6 +645,7 @@ dispatch_command() {
     if [[ -n "$CONFIG_FILE" ]]; then
         parse_config "$CONFIG_FILE"
         load_active_methods "${METHODS:-}" "$CONFIG_FILE"
+        init_product_selection "${PRODUCT_TOKENS:-}"
     fi
     
     case "$cmd" in
@@ -755,7 +769,7 @@ dispatch_command() {
             # Sumstat name is only required for non-prep steps
             if [[ -z "$SUMSTAT_NAME" ]]; then
                 # For --all runs, sumstat is required.
-                if [[ "$RUN_ALL" -eq 1 ]]; then
+                if [[ "$RUN_ALL" -eq 1 || "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
                     log_error "Sumstat name required. Use --sumstat NAME"
                     exit 1
                 fi

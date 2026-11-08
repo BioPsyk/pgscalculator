@@ -413,6 +413,209 @@ methods_to_csv() {
     echo "${1:-${CFG_METHODS:-sbayesr}}" | tr ' ' ','
 }
 
+# Product selection.
+# CFG_PRODUCT_MODE=legacy: --steps weights/score plus --methods choose the work
+# (weights includes posteriors and benchmark; score includes scores).
+# CFG_PRODUCT_MODE=explicit: only named products run. Tokens are
+# "method:product" (posteriors, scores, benchmark, qc).
+# --force re-runs named products. Re-running posteriors deletes that method's
+# score files (and sBayesR QC outputs) so they cannot sit against new weights.
+
+product_enabled() {
+    local method="$1"
+    local product="$2"
+    has_method "${method}:${product}" "${CFG_PRODUCTS:-}"
+}
+
+product_methods() {
+    local method token out=""
+    for method in sbayesr ldpred2; do
+        for token in ${CFG_PRODUCTS:-}; do
+            if [[ "${token%%:*}" == "$method" ]]; then
+                out="${out:+${out} }${method}"
+                break
+            fi
+        done
+    done
+    echo "$out"
+}
+
+# CLI fragment forwarded to nested wrapper and container invocations.
+product_cli_suffix() {
+    [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]] || return 0
+    local token method product out=""
+    for token in ${CFG_PRODUCTS:-}; do
+        method="${token%%:*}"
+        product="${token##*:}"
+        out="${out} --${method}-${product}"
+    done
+    printf '%s' "$out"
+}
+
+steps_have_token() {
+    local steps="$1"
+    local want="$2"
+    local s
+    local -a arr=()
+    IFS=',' read -ra arr <<< "$steps"
+    for s in "${arr[@]}"; do
+        s="$(echo "$s" | awk '{$1=$1;print}')"
+        [[ "$s" == "$want" ]] && return 0
+    done
+    return 1
+}
+
+# Apply explicit product flags. Empty input leaves legacy mode and CFG_METHODS
+# as load_active_methods set them. Explicit mode narrows CFG_METHODS to the
+# methods named by the flags and turns posterior QC on when --sbayesr-qc is set.
+init_product_selection() {
+    local tokens="${1:-}"
+    tokens="$(echo "$tokens" | awk '{$1=$1;print}')"
+
+    if [[ -z "$tokens" ]]; then
+        CFG_PRODUCT_MODE="legacy"
+        CFG_PRODUCTS=""
+        export CFG_PRODUCT_MODE CFG_PRODUCTS
+        return 0
+    fi
+
+    local token method product
+    for token in $tokens; do
+        method="${token%%:*}"
+        product="${token##*:}"
+        case "$method" in
+            sbayesr|ldpred2) ;;
+            *)
+                log_error "Unknown product method: '${method}'"
+                exit 1
+                ;;
+        esac
+        case "$product" in
+            posteriors|scores|benchmark) ;;
+            qc)
+                if [[ "$method" != "sbayesr" ]]; then
+                    log_error "Posterior QC is only available for sBayesR (--sbayesr-qc)"
+                    exit 1
+                fi
+                ;;
+            *)
+                log_error "Unknown product: '${product}'"
+                exit 1
+                ;;
+        esac
+    done
+
+    CFG_PRODUCT_MODE="explicit"
+    CFG_PRODUCTS="$tokens"
+    export CFG_PRODUCT_MODE CFG_PRODUCTS
+
+    local ordered
+    ordered="$(product_methods)"
+    if [[ -z "$ordered" ]]; then
+        log_error "No products selected"
+        exit 1
+    fi
+    CFG_METHODS="$ordered"
+    export CFG_METHODS
+    log_debug "Explicit products: ${CFG_PRODUCTS}"
+    log_debug "Active methods: ${CFG_METHODS}"
+
+    if product_enabled sbayesr qc; then
+        export CFG_SBAYESR_POSTERIOR_QC_ENABLED="true"
+    fi
+    validate_active_methods_config
+}
+
+# True when this explicit run is a user invocation (prep/sumstat/finalize),
+# not an internal concrete-step task such as calc-posteriors.
+explicit_user_phases() {
+    local steps="$1"
+    [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]] || return 1
+    [[ -z "$steps" ]] && return 0
+    local s
+    local -a arr=()
+    IFS=',' read -ra arr <<< "$steps"
+    for s in "${arr[@]}"; do
+        s="$(echo "$s" | awk '{$1=$1;print}')"
+        [[ -z "$s" ]] && continue
+        case "$s" in
+            sumstat|finalize) ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# Drop score (and sBayesR QC) outputs after a forced posterior re-run.
+# Benchmark files are left in place. The other method is not touched.
+invalidate_posterior_dependent_outputs() {
+    local sumstat_dir="$1"
+    local method="$2"
+
+    [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]] || return 0
+    [[ "${FORCE:-0}" -eq 1 ]] || return 0
+    product_enabled "$method" posteriors || return 0
+
+    local work scores_name
+    work=$(get_sumstat_work_dir "$sumstat_dir")
+    scores_name=$(method_scores_dir_name "$method") || return 1
+
+    local -a dirs=(
+        "${work}/${scores_name}"
+        "${sumstat_dir}/${scores_name}"
+        "${work}/scores_combined_${method}"
+    )
+    local gz
+    gz=$(method_scores_gz_name "$method") || return 1
+
+    if [[ "$method" == "sbayesr" ]]; then
+        dirs+=(
+            "${work}/scores_combined"
+            "${work}/scores_sbayesr_qcd"
+            "${work}/scores_combined_sbayesr_qcd"
+            "${work}/posteriors_mapped_sbayesr_qcd"
+            "${work}/posteriors_qc_sbayesr"
+        )
+        rm -f "${sumstat_dir}/scores_sbayesr_qcd.gz"
+    fi
+
+    local d
+    for d in "${dirs[@]}"; do
+        if [[ -e "$d" ]]; then
+            log_info "Removing stale ${method} outputs after posterior re-run: ${d}"
+            rm -rf "$d"
+        fi
+    done
+    if [[ -f "${sumstat_dir}/${gz}" ]]; then
+        log_info "Removing stale ${gz}"
+        rm -f "${sumstat_dir}/${gz}"
+    fi
+}
+
+# Explicit finalize should refresh a method when a requested output is missing.
+# Return 0 when a rewrite is needed.
+finalize_method_needs_refresh() {
+    local sumstat_dir="$1"
+    local method="$2"
+    local aug gz bench
+
+    aug=$(method_augmented_gz_name "$method") || return 0
+    [[ -f "${sumstat_dir}/${aug}" ]] || return 0
+
+    if product_enabled "$method" benchmark; then
+        bench=$(method_bench_score_gz_name "$method") || return 0
+        [[ -f "${sumstat_dir}/${bench}" ]] || return 0
+    fi
+    if product_enabled "$method" scores; then
+        gz=$(method_scores_gz_name "$method") || return 0
+        [[ -f "${sumstat_dir}/${gz}" ]] || return 0
+    fi
+    if [[ "$method" == "sbayesr" ]] && product_enabled sbayesr qc; then
+        [[ -f "${sumstat_dir}/scores_sbayesr_qcd.gz" ]] || return 0
+    fi
+    return 1
+}
+
 # SLURM step profile lookup with score_sbayesr/score_ldpred2 inheriting slurm.score.
 resolve_slurm_step_settings() {
     local step_profile="$1"

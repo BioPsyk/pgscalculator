@@ -17,6 +17,88 @@ format_elapsed() {
     printf "%02d:%02d:%02d" "$h" "$m" "$s"
 }
 
+# Run missing format/filter for a method without honoring --force.
+# --force applies to the products named in this command, not to prerequisites
+# that were already completed.
+run_step_unforced() {
+    local saved="${FORCE:-0}"
+    FORCE=0
+    run_single_step "$@"
+    local rc=$?
+    FORCE="$saved"
+    return $rc
+}
+
+ensure_method_inputs() {
+    local sumstat_name="$1"
+    local method="$2"
+    local sumstat_dir formatted filtered
+    sumstat_dir=$(get_sumstat_dir "${CFG_OUTDIR}" "$sumstat_name")
+    formatted=$(get_sumstat_step_dir "$sumstat_dir" "formatted")
+    if ! ls "${formatted}"/chr*.tsv >/dev/null 2>&1; then
+        run_step_unforced "format-sumstat" "$sumstat_name" || return 1
+    fi
+    filtered=$(get_method_filtered_dir "$sumstat_dir" "$method")
+    if ! ls "${filtered}"/chr*_filtered.tsv >/dev/null 2>&1; then
+        CFG_METHOD="$method" run_step_unforced "filter-variants" "$sumstat_name" || {
+            unset CFG_METHOD || true
+            return 1
+        }
+        unset CFG_METHOD || true
+    fi
+}
+
+run_explicit_products() {
+    local sumstat_name="$1"
+    local method
+
+    log_substep "Running requested products: ${CFG_PRODUCTS}"
+    for method in $(product_methods); do
+        ensure_method_inputs "$sumstat_name" "$method" || return 1
+    done
+
+    for method in $(product_methods); do
+        if product_enabled "$method" posteriors; then
+            if [[ "$method" == "ldpred2" ]]; then
+                CFG_METHOD="$method" run_single_step "calc-ldpred2" "$sumstat_name" || return 1
+            else
+                CFG_METHOD="$method" run_single_step "calc-posteriors" "$sumstat_name" || return 1
+            fi
+            CFG_METHOD="$method" run_single_step "format-posteriors" "$sumstat_name" || return 1
+        fi
+        if [[ "$method" == "sbayesr" ]] && product_enabled sbayesr qc; then
+            run_single_step "qc-posteriors-sbayesr" "$sumstat_name" || return 1
+            local sumstat_dir qcd_dir
+            sumstat_dir=$(get_sumstat_dir "${CFG_OUTDIR}" "$sumstat_name")
+            qcd_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "sbayesr_qcd")
+            if method_dir_has_snpres_data "$qcd_dir"; then
+                CFG_METHOD="sbayesr_qcd" run_single_step "calc-score" "$sumstat_name" || {
+                    unset CFG_METHOD || true
+                    return 1
+                }
+            else
+                log_warn "sbayesr-qc produced no QC'd posteriors in ${qcd_dir}; skipping scores_sbayesr_qcd"
+            fi
+        fi
+    done
+    unset CFG_METHOD || true
+
+    if product_enabled sbayesr benchmark || product_enabled ldpred2 benchmark; then
+        run_single_step "calc-benchmark" "$sumstat_name" || return 1
+    fi
+
+    for method in $(product_methods); do
+        if product_enabled "$method" scores; then
+            CFG_METHOD="$method" run_single_step "calc-score" "$sumstat_name" || {
+                unset CFG_METHOD || true
+                return 1
+            }
+        fi
+    done
+    unset CFG_METHOD || true
+    return 0
+}
+
 run_pipeline() {
     local sumstat_name="$1" steps_arg="$2" run_all="$3" skip_prep="$4"
     log_step "Running pipeline for: $sumstat_name"
@@ -35,10 +117,34 @@ run_pipeline() {
         migrate_sumstat_all_step_dirs "$sumstat_dir"
     fi
     local -a groups_to_run
-    if [[ "$run_all" -eq 1 ]]; then groups_to_run=("${STEP_GROUP_ORDER[@]}"); elif [[ -n "$steps_arg" ]]; then IFS="," read -ra groups_to_run <<< "$steps_arg"; else log_error "Must specify --all or --steps"; exit 1; fi
+    if [[ "$run_all" -eq 1 ]]; then
+        groups_to_run=("${STEP_GROUP_ORDER[@]}")
+    elif [[ -n "$steps_arg" ]]; then
+        IFS="," read -ra groups_to_run <<< "$steps_arg"
+    elif [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+        groups_to_run=()
+    else
+        log_error "Must specify --all or --steps"
+        exit 1
+    fi
     [[ "$skip_prep" -eq 1 ]] && check_step_completed "$(get_prep_dir "${CFG_OUTDIR}")/inclusion_list" && groups_to_run=("${groups_to_run[@]/prep/}")
     local failed=0
-    for group in "${groups_to_run[@]}"; do [[ -z "$group" ]] && continue; run_step_group "$group" "$sumstat_name" || { failed=1; break; }; done
+    local products_ran=0
+    local user_phases=0
+    if explicit_user_phases "$steps_arg"; then
+        user_phases=1
+    fi
+    for group in "${groups_to_run[@]}"; do
+        [[ -z "$group" ]] && continue
+        if [[ "$user_phases" -eq 1 && "$products_ran" -eq 0 && "$group" == "finalize" ]]; then
+            run_explicit_products "$sumstat_name" || { failed=1; break; }
+            products_ran=1
+        fi
+        run_step_group "$group" "$sumstat_name" || { failed=1; break; }
+    done
+    if [[ "$failed" -eq 0 && "$user_phases" -eq 1 && "$products_ran" -eq 0 ]]; then
+        run_explicit_products "$sumstat_name" || failed=1
+    fi
     local pipeline_end_ts
     pipeline_end_ts=$(date +%s)
     local pipeline_elapsed=$((pipeline_end_ts - pipeline_start_ts))
