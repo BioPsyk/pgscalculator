@@ -39,6 +39,10 @@ run_calc_benchmark() {
             sbayesr|ldpred2) ;;
             *) log_warn "calc-benchmark: skipping unknown method '${method}'"; continue ;;
         esac
+        if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]] && ! product_enabled "$method" benchmark; then
+            log_info "calc-benchmark: ${method} benchmark not requested (skipping)"
+            continue
+        fi
         migrate_sumstat_step_dir "$sumstat_dir" "$(method_filtered_dir_name "$method")"
         local filtered_dir
         filtered_dir=$(get_method_filtered_dir "$sumstat_dir" "$method")

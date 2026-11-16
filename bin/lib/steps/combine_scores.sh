@@ -96,6 +96,28 @@ run_combine_scores() {
         return $?
     fi
 
+    # Explicit product runs combine only the score branches named in this command.
+    # A posterior re-run that did not ask for scores must not rewrite the other method.
+    if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+        local ran=0
+        if product_enabled sbayesr scores; then
+            combine_scores_for_method "$sumstat_name" "sbayesr" || return 1
+            ran=1
+        fi
+        if product_enabled sbayesr qc; then
+            combine_scores_for_method "$sumstat_name" "sbayesr_qcd" || return 1
+            ran=1
+        fi
+        if product_enabled ldpred2 scores; then
+            combine_scores_for_method "$sumstat_name" "ldpred2" || return 1
+            ran=1
+        fi
+        if [[ "$ran" -eq 0 ]]; then
+            log_info "combine-scores: no score products requested"
+        fi
+        return 0
+    fi
+
     local discovered ordered m
     discovered=$(discover_score_methods "$sumstat_dir")
     if [[ -z "$discovered" ]]; then

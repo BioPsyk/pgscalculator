@@ -47,6 +47,8 @@ run_calc_ldpred2() {
         return 0
     fi
 
+    invalidate_posterior_dependent_outputs "$sumstat_dir" "ldpred2"
+
     local ld_dir="${CFG_LDPRED2_LD_DIR}"
     require_dir "$ld_dir" "LDpred2 LD reference directory not found"
 

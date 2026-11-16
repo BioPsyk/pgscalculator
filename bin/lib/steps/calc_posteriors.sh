@@ -58,6 +58,8 @@ run_calc_posteriors() {
         log_info "Step already completed. Use --force to re-run."
         return 0
     fi
+
+    invalidate_posterior_dependent_outputs "$sumstat_dir" "sbayesr"
     
     local lddir="${CFG_LDDIR}"
     local mapfile="${CFG_MAPFILE:-${SCRIPT_DIR}/../assets/sumstats_column_names_map.tsv}"
@@ -92,11 +94,15 @@ run_calc_posteriors() {
             continue
         fi
         
-        # Check if chr already processed
-        if [[ -f "${step_dir}/chr${chr}.snpRes" ]]; then
+        # Check if chr already processed. --force recomputes named posteriors.
+        if [[ -f "${step_dir}/chr${chr}.snpRes" ]] && [[ "${FORCE:-0}" -ne 1 ]]; then
             log_debug "chr${chr} already processed, skipping"
             ((success_count++))
             continue
+        fi
+        if [[ "${FORCE:-0}" -eq 1 ]]; then
+            rm -f "${step_dir}/chr${chr}.snpRes"
+            rm -rf "${step_dir}/work_chr${chr}"
         fi
         
         log_substep "Processing chromosome ${chr}"

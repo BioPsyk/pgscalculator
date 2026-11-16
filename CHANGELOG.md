@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Per-method product flags.** Name only the products to run; anything not named is left as it is. Flags: `--sbayesr-posteriors`, `--sbayesr-scores`, `--sbayesr-benchmark`, `--sbayesr-qc`, `--ldpred2-posteriors`, `--ldpred2-scores`, `--ldpred2-benchmark`. `--steps` keeps the shared phases `prep`, `sumstat`, and `finalize`. With no product flags, `--steps weights,score` and `--methods` keep the previous behavior (weights = posteriors + benchmark, plus sBayesR QC when `sbayesr.posterior_qc.enabled` is true; score = scores).
+- **`--sbayesr-qc`** runs posterior QC and writes `scores_sbayesr_qcd.gz` for that command, even when `sbayesr.posterior_qc.enabled` is false. In explicit mode the config flag does not turn QC on by itself.
+- **Scoped `--force`.** `--force` re-runs only the steps and products named in that command. Missing prerequisites (`format-sumstat`, `filter-variants`) still run when their outputs are absent, and are not forced unless that phase is itself in `--steps`.
+- **Posterior re-run drops that method's scores.** `--force` with `--sbayesr-posteriors` or `--ldpred2-posteriors` deletes that method's score files (and, for sBayesR, the QC score `scores_sbayesr_qcd.gz` and QC work dirs). Scores are recomputed only when the score flag, or `--sbayesr-qc`, is in the same command. Benchmark files are not deleted.
+- **Scoped finalize.** `finalize` rewrites augmented and benchmark outputs only for methods named by product flags in that run. A LDpred2 re-run does not rewrite `scores_sbayesr.gz`, `scores_sbayesr_qcd.gz`, `augmented_sbayesr.gz`, or `bench_score_sbayesr.gz`. `details/` and `variant_map.gz` may still be regenerated.
+
 - **Per-method augmented sumstats:** `augmented_sbayesr.gz` and `augmented_ldpred2.gz`, each restricted to its own LD-reference variant set, keyed by rsid, with its own `benchEffect` column kept inside the file.
 - **Per-method benchmarks:** `calc-benchmark` runs once per active method (`work/benchmark_<method>/`), and finalize emits `bench_score_sbayesr.gz` / `bench_score_ldpred2.gz`.
 - **LDpred2 diagnostics:** `details/ldpred2/summary.tsv` (mode, seed, h2/p/alpha estimates, LDSC intercept/h2, match/QC/chain counts) and `details/ldpred2/chains.png` (overlaid p/h2 sampling paths of all kept LDpred2-auto chains).
@@ -31,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **sBayesR QC added after finalize:** `finalize-output` now rewrites `augmented_sbayesr.gz` when QC tables exist but the header still lacks `posterior_qc_pass`. `combine-scores` writes `scores_sbayesr_qcd.gz` first, so a missing score file is not a sufficient signal.
+- **`--force` on chromosome tasks:** per-chromosome outputs in `calc-posteriors`, `calc-ldpred2`, `format-posteriors`, and `calc-score` are recomputed when `--force` is set, instead of being skipped because the file already exists.
+
 - **`--sbatch` with empty slurm account/partition/reservation:** `append_slurm_common_sbatch_args` now ends with `return 0`, so a failed `[[ -n '' ]] && ...` under `set -e` no longer aborts the wrapper silently before submitting.
 - `calc-ldpred2` no longer aborts under `set -u` when `input:` (cleansumstats metadata) is not configured.
 - **Incremental finalize:** `finalize-output` is now method-aware. Previously a single `details/.completed` marker meant a Day-2 run (adding a new method) was skipped entirely, so the new method's `augmented_<method>.gz` was never written. Finalize now re-runs whenever a discovered method is missing its augmented file.
@@ -44,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tests
 
+- Unit: `tests/unit/test_product_selection.sh` (explicit vs legacy selection, score deletion on a forced posterior re-run, finalize refresh when a bench score or the sBayesR QC column is missing, rejection of `--steps weights` mixed with product flags).
+- Smoke: `tests/smoke/v2.2-2026-05-26/run_product_flags_chr22.sh` on 1000 Genomes chr22 / `sumstat_5759`. Four stages: posteriors+scores, add both benchmarks, add `--sbayesr-qc`, then `--force --ldpred2-posteriors`. Asserts untouched files stay byte-identical and that a forced LDpred2 posterior re-run removes `scores_ldpred2.gz`.
 - Unit: `test_variant_map_for_ldpred2.sh` (LDpred2 variant-map join: direct/swap/complement/miss, af→a2freq reconciliation, array-task partial vs. full-run+combine equivalence, opt-in skip); method-aware finalize completion guard added to `test_incremental_finalize.sh`; prep-step classifier regression guard added to `test_driver_dispatch.sh`.
 - Fixed missing executable bits on `test_driver_dispatch.sh`, `test_format_posteriors_ldpred2.sh`, `test_phase9_discovery.sh` (the runner stopped before reaching them, so they never ran).
 - Integration: `tests/smoke/v2.2-2026-05-26/integration_incremental_chr22.sh` — real-data chr22 incremental acceptance (Day-1 sBayesR → Day-2 add LDpred2; asserts `scores_sbayesr.gz`/`augmented_sbayesr.gz` byte-identical and both methods' outputs + diagnostics present).

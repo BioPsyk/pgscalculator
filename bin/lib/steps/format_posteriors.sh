@@ -136,7 +136,7 @@ run_format_posteriors() {
 
         local output_file="${step_dir}/chr${chr}.snpRes"
 
-        if [[ -f "$output_file" ]] && [[ $(wc -l < "$output_file") -gt 1 ]]; then
+        if [[ -f "$output_file" ]] && [[ $(wc -l < "$output_file") -gt 1 ]] && [[ "${FORCE:-0}" -ne 1 ]]; then
             log_debug "chr${chr}: already mapped, skipping"
             continue
         fi

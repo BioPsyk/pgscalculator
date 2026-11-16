@@ -54,8 +54,22 @@ run_finalize_output() {
     ensure_dir "$step_dir"
     
     if ! sumstat_has_any_scores_gz "$sumstat_dir"; then
-        log_error "No scores_*.gz found. Run 'pgscalculator combine-scores' first."
-        exit 1
+        local allow_without_scores=0
+        if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+            local pm mapped
+            for pm in $(product_methods); do
+                mapped=$(get_method_posteriors_mapped_dir "$sumstat_dir" "$pm")
+                if ls "${mapped}"/chr*.snpRes >/dev/null 2>&1; then
+                    allow_without_scores=1
+                    break
+                fi
+            done
+        fi
+        if [[ "$allow_without_scores" -ne 1 ]]; then
+            log_error "No scores_*.gz found. Run 'pgscalculator combine-scores' first."
+            exit 1
+        fi
+        log_info "finalize: no scores_*.gz; continuing from mapped posteriors"
     fi
 
     # Discover the methods with mapped posteriors on disk up front, so the
@@ -68,8 +82,26 @@ run_finalize_output() {
     discovered=$(discover_posterior_methods "$sumstat_dir")
     ordered=$(order_discovered_methods "$discovered")
 
-    # Check if already completed for every discovered method.
-    if check_step_completed "$step_dir" && finalize_outputs_present "$sumstat_dir" "$ordered"; then
+    # Explicit runs finalize only the methods named by product flags, so a
+    # LDpred2 re-run does not rewrite sBayesR augmented output.
+    if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+        ordered="$(product_methods)"
+    fi
+
+    # Check if already completed for every method this run is responsible for.
+    local finalize_refresh=0
+    if [[ "${FORCE:-0}" -eq 1 ]]; then
+        finalize_refresh=1
+    elif [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+        local fm
+        for fm in $ordered; do
+            if finalize_method_needs_refresh "$sumstat_dir" "$fm"; then
+                finalize_refresh=1
+                break
+            fi
+        done
+    fi
+    if [[ "$finalize_refresh" -eq 0 ]] && check_step_completed "$step_dir" && finalize_outputs_present "$sumstat_dir" "$ordered"; then
         log_info "Step already completed for all methods (${ordered:-none}). Use --force to re-run."
         return 0
     fi
