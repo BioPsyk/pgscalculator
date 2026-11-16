@@ -1,0 +1,45 @@
+# Smoke: product flags on real 1000G chr22 / sumstat_5759
+ld_reference: /faststorage/project/ibp_migration_opengdk/PROJECT_pgscalculator/pgscalculator/references/ld-sbayesr/ukb/band_ukb_10k_hm3
+genotypes: /faststorage/project/ibp_migration_opengdk/PROJECT_pgscalculator/pgscalculator/references/genotypes_test/plink2
+genotype_manifest: /faststorage/project/ibp_migration_opengdk/PROJECT_pgscalculator/pgscalculator/references/genotypes_test/mapfiles/plink2_genodir_genofiles.txt
+genotype_build: GRCh37
+liftover_reference: /faststorage/project/ibp_pipeline_cleansumstats/cleansumstats/out_dbsnp/dbsnp_cleansumstat_reference_GRCh37_GRCh38.txt.gz
+
+outdir: /faststorage/project/ibp_pipeline_pgscalculator/pgscalculator/tests/smoke/v2.2-2026-05-26/out_product_flags_chr22
+
+methods: [sbayesr, ldpred2]
+
+whichn: totalN
+chromosomes: 22
+
+filters: {}
+
+plink:
+  threads: 4
+
+sbayesr:
+  ld_build: GRCh37
+  gamma: "0.0,0.01,0.1,1"
+  pi: "0.95,0.02,0.02,0.01"
+  burn_in: 500
+  chain_length: 2000
+  threads: 4
+  seed: 12345
+  exclude_mhc: true
+  posterior_qc:
+    enabled: false
+    effect_vs_beta_factor: 5
+
+ldpred2:
+  mode: auto
+  ld_build: GRCh37
+  ld_variant_set: hm3
+  ld_dir: /faststorage/project/ibp_pipeline_pgscalculator/pgscalculator/references/ld-ldpred2/hm3
+  threads: 8
+  seed: 1
+
+score_columns: 1 2 5
+
+benchmark:
+  maf_threshold: 0.05
+  indep_pairwise: [250, 50, 0.25]

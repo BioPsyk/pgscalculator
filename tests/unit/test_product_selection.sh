@@ -114,6 +114,16 @@ assert_eq "refresh when bench score missing" "$(finalize_method_needs_refresh "$
 echo benchscore > "${sumstat}/bench_score_ldpred2.gz"
 assert_eq "no refresh when bench score exists" "$(finalize_method_needs_refresh "$sumstat" ldpred2 && echo yes || echo no)" "no"
 
+# QC score is written before finalize. Refresh until augmented carries the column.
+init_product_selection "sbayesr:qc"
+mkdir -p "${work}/posteriors_qc_sbayesr"
+echo -e "ID\tB\tEffect\tflagged\nx\t0.1\t0.2\t0" > "${work}/posteriors_qc_sbayesr/chr22_qc.tsv"
+echo qcd > "${sumstat}/scores_sbayesr_qcd.gz"
+printf 'RSID\tpostEffect\nrs1\t0.1\n' | gzip -c > "${sumstat}/augmented_sbayesr.gz"
+assert_eq "refresh when QC column missing" "$(finalize_method_needs_refresh "$sumstat" sbayesr && echo yes || echo no)" "yes"
+printf 'RSID\tpostEffect\tposterior_qc_pass\nrs1\t0.1\t1\n' | gzip -c > "${sumstat}/augmented_sbayesr.gz"
+assert_eq "no refresh when QC column present" "$(finalize_method_needs_refresh "$sumstat" sbayesr && echo yes || echo no)" "no"
+
 # Wrapper rejects mixing legacy step names with product flags.
 wrap_cfg=$(mktemp "${tmpdir}/wrap.XXXX.yaml")
 cat > "$wrap_cfg" <<'EOF'

@@ -612,6 +612,14 @@ finalize_method_needs_refresh() {
     fi
     if [[ "$method" == "sbayesr" ]] && product_enabled sbayesr qc; then
         [[ -f "${sumstat_dir}/scores_sbayesr_qcd.gz" ]] || return 0
+        # combine-scores writes scores_sbayesr_qcd.gz before finalize, so the
+        # score file can exist while augmented still lacks posterior_qc_pass.
+        local qc_dir hdr
+        qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_sbayesr")
+        if compgen -G "${qc_dir}/chr"*_qc.tsv >/dev/null; then
+            hdr=$(gzip -dc "${sumstat_dir}/${aug}" 2>/dev/null | head -n 1 || true)
+            [[ "$hdr" == *posterior_qc_pass* ]] || return 0
+        fi
     fi
     return 1
 }
