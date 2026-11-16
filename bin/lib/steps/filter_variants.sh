@@ -136,6 +136,12 @@ run_filter_variants() {
     local metadata_file="${input_dir}/cleaned_metadata.yaml"
     local which_n="${CFG_WHICHN:-totalN}"
     validate_sumstat_n_field "$metadata_file" "$which_n"
+    # LDpred2 case-control Z-only rows need the log-odds factor. sBayesR stays linear.
+    local beta_se_scale
+    beta_se_scale=$(beta_se_scale_for_method "$method" "$metadata_file")
+    if [[ "$method" == "ldpred2" ]]; then
+        log_info "LDpred2 B/SE derivation scale: ${beta_se_scale}"
+    fi
     
     # Auto-detect single-chromosome runs from config (important for --sbatch-array mode)
     if [[ -z "$specific_chr" ]] && [[ -n "${CFG_CHROMOSOMES:-}" ]] && [[ "${CFG_CHROMOSOMES}" =~ ^(chr)?[0-9]+$ ]]; then
@@ -156,7 +162,7 @@ run_filter_variants() {
     
     # Per-chromosome mode
     if [[ -n "$specific_chr" ]]; then
-        run_filter_variants_chr "$sumstat_name" "$specific_chr" "$method"
+        run_filter_variants_chr "$sumstat_name" "$specific_chr" "$method" "$beta_se_scale"
         return $?
     fi
     
@@ -208,7 +214,7 @@ run_filter_variants() {
                 continue
             fi
             
-            if run_filter_variants_chr "$sumstat_name" "$chr" "$method"; then
+            if run_filter_variants_chr "$sumstat_name" "$chr" "$method" "$beta_se_scale"; then
                 ((success_count++))
                 local chr_out="${step_dir}/chr${chr}_filtered.tsv"
                 if [[ -f "$chr_out" ]]; then
@@ -276,7 +282,7 @@ run_filter_variants() {
         local tmp_filtered
         tmp_filtered="$(mktemp "${step_dir}/sumstat_filtered.tsv.tmp.XXXXXX")"
         zcat "$sumstat_for_posteriors" > "${step_dir}/sumstat_filtered_raw.tsv"
-        derive_stats "${step_dir}/sumstat_filtered_raw.tsv" "$tmp_filtered" "$metadata_file" "$which_n" "$prep_dir" "$step_dir"
+        derive_stats "${step_dir}/sumstat_filtered_raw.tsv" "$tmp_filtered" "$metadata_file" "$which_n" "$prep_dir" "$step_dir" "$beta_se_scale"
         mv -f "$tmp_filtered" "${step_dir}/sumstat_filtered.tsv"
 
         # If derivation yields 0 variants, hard-exit.
@@ -324,6 +330,7 @@ run_filter_variants_chr() {
     # Phase 1 §5.4: method-explicit output dir + variant map. Default to
     # sbayesr (matches the historical implicit behavior).
     local method="${3:-${CFG_METHOD:-sbayesr}}"
+    local beta_se_scale="${4:-}"
 
     log_substep "Processing chromosome ${chr} (method: ${method})"
     
@@ -399,12 +406,15 @@ run_filter_variants_chr() {
     
     # Derive stats (produces the QC-filtered output for posteriors)
     local derived_tmp="${tmpdir}/derived.tsv"
-    derive_stats "$reduced_tmp" "$derived_tmp" "$metadata_file" "$which_n" "$prep_dir" ""
+    if [[ -z "$beta_se_scale" ]]; then
+        beta_se_scale=$(beta_se_scale_for_method "$method" "$metadata_file")
+    fi
+    derive_stats "$reduced_tmp" "$derived_tmp" "$metadata_file" "$which_n" "$prep_dir" "" "$beta_se_scale"
 
     # Save matched sumstat for finalize reuse: derive SE (via add_beta_se) but keep
     # all rows (no QC filtering). Strip the "0" column (cleansumstats row reference).
     local matched_with_se="${tmpdir}/matched_with_se.tsv"
-    add_beta_se "$reduced_tmp" "$matched_with_se"
+    add_beta_se "$reduced_tmp" "$matched_with_se" "$beta_se_scale"
     awk -F'\t' -v OFS='\t' '
         NR==1 {
             for (i=1; i<=NF; i++) { if ($i == "0") skip_col = i }
@@ -822,6 +832,8 @@ derive_stats() {
     local which_n="$4"
     local prep_dir="$5"
     local step_dir="$6"
+    local beta_se_scale="${7:-1}"
+    [[ -z "$beta_se_scale" ]] && beta_se_scale=1
     
     local tmpdir
     tmpdir=$(make_tmpdir "filter_variants")
@@ -959,7 +971,7 @@ derive_stats() {
     audit_row "filter_bad_values_pass1" "$n1" "$n2" "drop obviously invalid rows before derivation (see removed_lines.tsv.gz; reasons prefixed pass1:)"
     
     # Step 3: Derive B and SE if missing (from Z, N, EAF)
-    add_beta_se "${tmpdir}/step2.tsv" "${tmpdir}/step3.tsv"
+    add_beta_se "${tmpdir}/step2.tsv" "${tmpdir}/step3.tsv" "$beta_se_scale"
     local n3
     n3=$(count_variants_tsv "${tmpdir}/step3.tsv")
     local b_missing_4
@@ -970,7 +982,7 @@ derive_stats() {
     local se_filled_4
     b_filled_4=$(count_filled_missing "${tmpdir}/step2.tsv" "${tmpdir}/step3.tsv" "B")
     se_filled_4=$(count_filled_missing "${tmpdir}/step2.tsv" "${tmpdir}/step3.tsv" "SE")
-    audit_row "add_beta_se" "$n2" "$n3" "derive B/SE if missing (missing_B=${b_missing_4}, missing_SE=${se_missing_4})"
+    audit_row "add_beta_se" "$n2" "$n3" "derive B/SE if missing (scale=${beta_se_scale}, missing_B=${b_missing_4}, missing_SE=${se_missing_4})"
     change_row "add_beta_se" "B" "$b_filled_4" "rows where B was derived/filled (before missing -> after present)"
     change_row "add_beta_se" "SE" "$se_filled_4" "rows where SE was derived/filled (before missing -> after present)"
     
@@ -1262,16 +1274,56 @@ filter_bad_values() {
     ' "$input" > "$output"
 }
 
+# Scale used when B and SE are both missing.
+# sBayesR always uses the linear reconstruction (phenotype SD = 1):
+#   SE = 1 / sqrt(2 * EAF * (1 - EAF) * (N + Z^2))
+# LDpred2 uses that same reconstruction for quantitative traits. For a
+# case-control trait the log-odds reconstruction is twice as large, which is
+# the scale run_ldpred2.R compares with the LD-reference allele frequency.
+# Recognised case-control labels match normalize_trait_type() in run_ldpred2.R.
+# Unrecognised labels, including "other", stay on the linear scale.
+beta_se_scale_for_method() {
+    local method="$1"
+    local metadata_file="$2"
+    if [[ "$method" != "ldpred2" ]]; then
+        echo 1
+        return 0
+    fi
+    local trait=""
+    if [[ -f "$metadata_file" ]]; then
+        trait=$(awk -F': ' '$1=="stats_TraitType"{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$metadata_file")
+    fi
+    trait="${trait%\"}"
+    trait="${trait#\"}"
+    trait="${trait%\'}"
+    trait="${trait#\'}"
+    trait=$(printf '%s' "$trait" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    case "$trait" in
+        case-control|casecontrol|binary|cc|logistic)
+            echo 2
+            ;;
+        *)
+            echo 1
+            ;;
+    esac
+}
+
 add_beta_se() {
     local input="$1"
     local output="$2"
+    local scale="${3:-1}"
+    if [[ "$scale" != "2" ]]; then
+        scale=1
+    fi
     
-    # Derive B and SE from Z, N, EAF if missing
-    # Formula: denom^2 = 2 * EAF * (1 - EAF) * (N + Z^2)
-    #          SE = 1 / sqrt(denom^2)
-    #          B = Z / sqrt(denom^2)
+    # Derive B and SE from Z, N, EAF if missing.
+    # denom^2 = 2 * EAF * (1 - EAF) * (N + Z^2)
+    # SE = scale / sqrt(denom^2)
+    # B  = Z * SE
+    # scale is 1 (linear, phenotype SD = 1) or 2 (case-control log-odds).
+    # Existing B and SE values are left unchanged.
     
-    awk -F'\t' -v OFS='\t' '
+    awk -F'\t' -v OFS='\t' -v scale="$scale" '
         NR == 1 {
             for(i=1; i<=NF; i++) {
                 header[i] = $i
@@ -1326,7 +1378,9 @@ add_beta_se() {
                 }
             }
 
-            # 3) Original derivation for cases where B/SE missing but Z, N, EAF available
+            # 3) Derivation for cases where B/SE are still missing but Z, N, EAF exist.
+            # scale=1 is the linear reconstruction. scale=2 is the case-control
+            # log-odds reconstruction used by LDpred2.
             if (z_col && n_col && eaf_col) {
                 z = $z_col
                 n = $n_col
@@ -1338,8 +1392,8 @@ add_beta_se() {
                     denom2 = 2 * eaf * (1 - eaf) * (n + z * z)
                     if (denom2 > 0) {
                         sqrt_denom2 = sqrt(denom2)
-                        derived_se = 1 / sqrt_denom2
-                        derived_b = z / sqrt_denom2
+                        derived_se = scale / sqrt_denom2
+                        derived_b = z * derived_se
                         
                         # Fill in if missing
                         if (b_col && ($b_col == "NA" || $b_col == "")) {
