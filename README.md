@@ -89,12 +89,14 @@ genotype_build: GRCh37
 # Liftover reference file (required for dual-position mapfile)
 liftover_reference: /path/to/references/liftover/dbsnp_cleansumstat_reference_GRCh37_GRCh38.txt.gz
 
-# Variant inclusion lists (optional)
+# Variant inclusion lists (optional). qc is a custom QC list of genotype ids.
+# Training always requires a genotype match; qc narrows that set further.
 filters:
   inclusion_list:
     gt: /path/to/genotype_snpids.txt
     ss: /path/to/sumstat_snpids.txt
     ld: /path/to/ldref_snpids.txt
+    qc: /path/to/qc_genotype_ids.txt
 
 whichn: totalN
 
@@ -417,12 +419,14 @@ genotype_build: GRCh37
 # Pre-sorted on column 1 with LC_ALL=C
 liftover_reference: /path/to/references/liftover/dbsnp_cleansumstat_reference_GRCh37_GRCh38.txt.gz
 
-# Variant inclusion lists (optional)
+# Variant inclusion lists (optional). qc is a custom QC list of genotype ids.
+# Training always requires a genotype match; qc narrows that set further.
 filters:
   inclusion_list:
     gt: /path/to/genotype_snpids.txt
     ss: /path/to/sumstat_snpids.txt
     ld: /path/to/ldref_snpids.txt
+    qc: /path/to/qc_genotype_ids.txt
 
 whichn: totalN
 

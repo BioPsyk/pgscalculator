@@ -410,6 +410,7 @@ cfg_maf_file=$(parse_yaml_nested "references" "maf_file" "$config_file_host")
 cfg_inclusion_gt=$(parse_yaml_nested "filters" "inclusion_list.gt" "$config_file_host")
 cfg_inclusion_ss=$(parse_yaml_nested "filters" "inclusion_list.ss" "$config_file_host")
 cfg_inclusion_ld=$(parse_yaml_nested "filters" "inclusion_list.ld" "$config_file_host")
+cfg_inclusion_qc=$(parse_yaml_nested "filters" "inclusion_list.qc" "$config_file_host")
 
 # Read genome build and liftover reference (for dual-position mapfile)
 cfg_genotype_build=$(parse_yaml_value "genotype_build" "$config_file_host")
@@ -2178,8 +2179,8 @@ elif [[ -n "$cfg_maf_file" ]] && [[ -f "$cfg_maf_file" ]]; then
   echo "maf_file: ${maf_file_container}" >> "${config_yaml_host}"
 fi
 
-# Mount user inclusion lists (gt/ss/ld) if provided
-if [[ -n "$cfg_inclusion_gt" || -n "$cfg_inclusion_ss" || -n "$cfg_inclusion_ld" ]]; then
+# Mount user inclusion lists (gt/ss/ld/qc) if provided
+if [[ -n "$cfg_inclusion_gt" || -n "$cfg_inclusion_ss" || -n "$cfg_inclusion_ld" || -n "$cfg_inclusion_qc" ]]; then
   echo "filters:" >> "${config_yaml_host}"
   echo "  inclusion_list:" >> "${config_yaml_host}"
   if [[ -n "$cfg_inclusion_gt" ]] && [[ -f "$cfg_inclusion_gt" ]]; then
@@ -2199,6 +2200,15 @@ if [[ -n "$cfg_inclusion_gt" || -n "$cfg_inclusion_ss" || -n "$cfg_inclusion_ld"
     inclusion_ld_container="/pgscalculator/references/inclusion_ld.tsv"
     mount_opts="${mount_opts} ${mountflag} ${inclusion_ld_host}:${inclusion_ld_container}"
     echo "    ld: ${inclusion_ld_container}" >> "${config_yaml_host}"
+  fi
+  if [[ -n "$cfg_inclusion_qc" ]] && [[ -f "$cfg_inclusion_qc" ]]; then
+    inclusion_qc_host=$(realpath "$cfg_inclusion_qc")
+    inclusion_qc_container="/pgscalculator/references/inclusion_qc.tsv"
+    mount_opts="${mount_opts} ${mountflag} ${inclusion_qc_host}:${inclusion_qc_container}"
+    echo "    qc: ${inclusion_qc_container}" >> "${config_yaml_host}"
+  elif [[ -n "$cfg_inclusion_qc" ]]; then
+    >&2 echo "Error: filters.inclusion_list.qc file not found: $cfg_inclusion_qc"
+    exit 1
   fi
 fi
 
