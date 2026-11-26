@@ -1,13 +1,59 @@
 #!/bin/bash
 # pgscalculator v2 - filter-variants step
-# Filter sumstat to inclusion list variants, then derive N/EAF/B/SE
-# (Early filtering reduces data volume before expensive stat derivation)
+# Keep variants in the sumstat, the LD reference, and the genotype panel,
+# and on filters.inclusion_list.qc when that list is set. Then derive N/EAF/B/SE.
 
 # This script is sourced by the main pgscalculator CLI
 
 # =============================================================================
 # DEPENDENCIES CHECK
 # =============================================================================
+
+# Write one genotype id per line to $2.
+# A header column named genotype_id, GENO_ID, id, ID, rsid, RSID, or SNP
+# selects that column. A file with no such header is already one id per line.
+prepare_qc_id_list() {
+    local src="$1"
+    local dest="$2"
+
+    if [[ ! -f "$src" ]]; then
+        log_error "QC variant list not found: ${src}"
+        return 1
+    fi
+
+    awk -F'\t' '
+        NR == 1 {
+            for (i = 1; i <= NF; i++) {
+                if ($i == "genotype_id" || $i == "GENO_ID" || $i == "id" || $i == "ID" || $i == "rsid" || $i == "RSID" || $i == "SNP") {
+                    col = i
+                    next
+                }
+            }
+            if ($1 != "" && $1 != "NA") print $1
+            next
+        }
+        {
+            id = (col ? $col : $1)
+            if (id != "" && id != "NA") print id
+        }
+    ' "$src" > "$dest"
+}
+
+# Resolve filters.inclusion_list.qc into a one-column file under $1.
+# Prints the file path, or nothing when the list is unset. Returns 1 if the
+# configured path is missing.
+resolve_qc_id_list() {
+    local dest_dir="$1"
+    local src="${CFG_FILTERS_INCLUSION_LIST_QC:-}"
+
+    if [[ -z "$src" || "${src,,}" == "false" || "$src" == "NA" ]]; then
+        return 0
+    fi
+
+    local dest="${dest_dir}/qc_ids.txt"
+    prepare_qc_id_list "$src" "$dest" || return 1
+    printf '%s\n' "$dest"
+}
 
 check_filter_variants_deps() {
     local method="${1:-sbayesr}"
@@ -186,6 +232,8 @@ run_filter_variants() {
     local list_gt="${CFG_FILTERS_INCLUSION_LIST_GT:-}"
     local list_ss="${CFG_FILTERS_INCLUSION_LIST_SS:-}"
     local list_ld="${CFG_FILTERS_INCLUSION_LIST_LD:-}"
+    local list_qc=""
+    list_qc=$(resolve_qc_id_list "$step_dir") || return 1
 
     # Normalize user inclusion lists
     for _list_var in list_gt list_ss list_ld; do
@@ -257,7 +305,7 @@ run_filter_variants() {
     
         # Step 1: Build sumstat-annotated mapfile + reduce sumstat to mapfile intersection
         log_substep "Building sumstat mapfile and reducing to mapfile intersection"
-        build_sumstat_map_and_reduce "$prep_mapfile" "$formatted_sumstat" "$sumstat_mapfile" "$sumstat_for_posteriors" "$list_gt" "$list_ss" "$list_ld"
+        build_sumstat_map_and_reduce "$prep_mapfile" "$formatted_sumstat" "$sumstat_mapfile" "$sumstat_for_posteriors" "$list_gt" "$list_ss" "$list_ld" "$list_qc"
         if [[ ! -s "$sumstat_for_posteriors" ]]; then
             log_error "sumstat_for_posteriors is missing or empty: ${sumstat_for_posteriors}"
             exit 1
@@ -372,7 +420,7 @@ run_filter_variants_chr() {
     local list_gt="${CFG_FILTERS_INCLUSION_LIST_GT:-}"
     local list_ss="${CFG_FILTERS_INCLUSION_LIST_SS:-}"
     local list_ld="${CFG_FILTERS_INCLUSION_LIST_LD:-}"
-    
+
     # Normalize user inclusion lists
     for _list_var in list_gt list_ss list_ld; do
         local _val="${!_list_var}"
@@ -383,6 +431,8 @@ run_filter_variants_chr() {
     
     local tmpdir
     tmpdir=$(make_tmpdir "filter_variants_${method}_chr${chr}")
+    local list_qc=""
+    list_qc=$(resolve_qc_id_list "$tmpdir") || return 1
     local reduced_tmp="${tmpdir}/reduced.tsv"
     local map_tmp="${tmpdir}/map.tsv"
     
@@ -394,7 +444,7 @@ run_filter_variants_chr() {
     
     # Build mapfile and reduce for this chromosome only
     # Filter prep_mapfile to just this chromosome for efficiency
-    build_sumstat_map_and_reduce_chr "$prep_mapfile" "$chr_input" "$map_tmp" "$reduced_tmp" "$chr" "$list_gt" "$list_ss" "$list_ld"
+    build_sumstat_map_and_reduce_chr "$prep_mapfile" "$chr_input" "$map_tmp" "$reduced_tmp" "$chr" "$list_gt" "$list_ss" "$list_ld" "$list_qc"
     
     if [[ ! -s "$reduced_tmp" ]] || [[ $(wc -l < "$reduced_tmp") -le 1 ]]; then
         log_warn "chr${chr}: no variants after mapfile reduction"
@@ -472,13 +522,14 @@ build_sumstat_map_and_reduce_chr() {
     local list_gt="${6:-}"
     local list_ss="${7:-}"
     local list_ld="${8:-}"
+    local list_qc="${9:-}"
     
     # Same logic as build_sumstat_map_and_reduce but for a single chromosome
     # and reading from uncompressed TSV instead of gzipped
     awk -F'\t' -v OFS='\t' \
         -v out_map="$out_map" -v out_sumstat="$out_sumstat" \
         -v target_chr="$chr" \
-        -v list_gt="$list_gt" -v list_ss="$list_ss" -v list_ld="$list_ld" '
+        -v list_gt="$list_gt" -v list_ss="$list_ss" -v list_ld="$list_ld" -v list_qc="$list_qc" '
         BEGIN {
             c["A"]="T"; c["T"]="A"; c["C"]="G"; c["G"]="C"
             if (list_gt != "" && list_gt != "NA") {
@@ -498,6 +549,12 @@ build_sumstat_map_and_reduce_chr() {
                     if ($1 != "") ld[$1]=1
                 }
                 close(list_ld)
+            }
+            if (list_qc != "" && list_qc != "NA") {
+                while ((getline < list_qc) > 0) {
+                    if ($1 != "") qc[$1]=1
+                }
+                close(list_qc)
             }
         }
         NR==FNR {
@@ -525,8 +582,12 @@ build_sumstat_map_and_reduce_chr() {
             geno_id[idx]=$geno_id_i; geno_a1[idx]=toupper($geno_a1_i); geno_a2[idx]=toupper($geno_a2_i)
             ld_id[idx]=$ld_id_i; ld_a1[idx]=toupper($ld_a1_i); ld_a2[idx]=toupper($ld_a2_i)
             ld_freq[idx]=$ld_freq_i
-            a1 = (geno_a1[idx]!="NA" ? geno_a1[idx] : ld_a1[idx])
-            a2 = (geno_a2[idx]!="NA" ? geno_a2[idx] : ld_a2[idx])
+            # Training set: sumstat ∩ LD reference ∩ genotypes ∩ QC list.
+            # Do not substitute LD alleles for a variant missing from the genotype panel.
+            if (geno_id[idx] == "" || geno_id[idx] == "NA" || geno_a1[idx] == "" || geno_a1[idx] == "NA" || geno_a2[idx] == "" || geno_a2[idx] == "NA") next
+            if (list_qc != "" && list_qc != "NA" && !(geno_id[idx] in qc)) next
+            a1 = geno_a1[idx]
+            a2 = geno_a2[idx]
             # Match on pos_b38 (sumstat is GRCh38)
             if (a1!="NA" && a2!="NA" && chr_arr[idx]!="NA" && pos_b38[idx]!="NA") {
                 key = chr_arr[idx] ":" pos_b38[idx] ":" a1 ":" a2
@@ -679,6 +740,7 @@ build_sumstat_map_and_reduce() {
     local list_gt="${5:-}"
     local list_ss="${6:-}"
     local list_ld="${7:-}"
+    local list_qc="${8:-}"
     
     local tmpdir
     tmpdir=$(make_tmpdir "sumstat_map_reduce")
@@ -687,7 +749,7 @@ build_sumstat_map_and_reduce() {
     
     awk -F'\t' -v OFS='\t' \
         -v out_map="$map_tmp" -v out_sumstat="$reduced_tmp" \
-        -v list_gt="$list_gt" -v list_ss="$list_ss" -v list_ld="$list_ld" '
+        -v list_gt="$list_gt" -v list_ss="$list_ss" -v list_ld="$list_ld" -v list_qc="$list_qc" '
         BEGIN {
             c["A"]="T"; c["T"]="A"; c["C"]="G"; c["G"]="C"
             if (list_gt != "" && list_gt != "NA") {
@@ -707,6 +769,12 @@ build_sumstat_map_and_reduce() {
                     if ($1 != "") ld[$1]=1
                 }
                 close(list_ld)
+            }
+            if (list_qc != "" && list_qc != "NA") {
+                while ((getline < list_qc) > 0) {
+                    if ($1 != "") qc[$1]=1
+                }
+                close(list_qc)
             }
         }
         NR==FNR {
@@ -732,8 +800,12 @@ build_sumstat_map_and_reduce() {
             geno_id[idx]=$geno_id_i; geno_a1[idx]=toupper($geno_a1_i); geno_a2[idx]=toupper($geno_a2_i)
             ld_id[idx]=$ld_id_i; ld_a1[idx]=toupper($ld_a1_i); ld_a2[idx]=toupper($ld_a2_i)
             ld_freq[idx]=$ld_freq_i
-            a1 = (geno_a1[idx]!="NA" ? geno_a1[idx] : ld_a1[idx])
-            a2 = (geno_a2[idx]!="NA" ? geno_a2[idx] : ld_a2[idx])
+            # Training set: sumstat ∩ LD reference ∩ genotypes ∩ QC list.
+            # Do not substitute LD alleles for a variant missing from the genotype panel.
+            if (geno_id[idx] == "" || geno_id[idx] == "NA" || geno_a1[idx] == "" || geno_a1[idx] == "NA" || geno_a2[idx] == "" || geno_a2[idx] == "NA") next
+            if (list_qc != "" && list_qc != "NA" && !(geno_id[idx] in qc)) next
+            a1 = geno_a1[idx]
+            a2 = geno_a2[idx]
             # Match on pos_b38 (sumstat is GRCh38)
             if (a1!="NA" && a2!="NA" && chr[idx]!="NA" && pos_b38[idx]!="NA") {
                 key = chr[idx] ":" pos_b38[idx] ":" a1 ":" a2

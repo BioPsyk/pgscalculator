@@ -19,12 +19,17 @@ genotype_build: GRCh37
 # Pre-sorted on column 1 with LC_ALL=C
 liftover_reference: /path/to/references/liftover/dbsnp_cleansumstat_reference_GRCh37_GRCh38.txt.gz
 
-# Variant inclusion lists (optional)
+# Variant inclusion lists (optional). qc is the custom QC set of genotype ids
+# (one id per line, or a genotype_variants table). Often an AF/INFO QC of the
+# genotype panel. Omit it when that panel is already the QC'd set.
+# Training still requires the genotype panel: LD-reference variants with no
+# genotype match are not sent to sBayesR or LDpred2.
 filters:
   inclusion_list:
     gt: /path/to/genotype_snpids.txt
     ss: /path/to/sumstat_snpids.txt
     ld: /path/to/ldref_snpids.txt
+    qc: /path/to/qc_genotype_ids.txt
 
 whichn: totalN
 

@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Training variants are the intersection of the sumstat, the LD reference, and the genotype panel.** `filter-variants` no longer keeps an LD-reference variant that has no genotype id by filling its alleles from the LD reference. `filters.inclusion_list.qc` optionally restricts that set further to a custom QC list of genotype ids (one id per line, or a `genotype_variants` table), typically the AF/INFO QC of the genotype panel.
+
 - **v2 is now the default pipeline.** `README-v2.md` → `README.md`, `pgscalculator-v2.sh` → `pgscalculator.sh`, and `VERSION.v2` → `VERSION` (single root version file, `2.2.0`). All in-repo references (docs, tests, `bin/lib/steps/*`, the SLURM driver's self-invocation, `Dockerfile.deploy`, `scripts/init-containerization.sh`) were updated to the new names.
 - `finalize-output` produces one self-contained augmented file per discovered method instead of a single combined `augmented_sumstat.gz` with `postEffect_<method>` columns. This avoids result files containing variants outside a method's LD reference.
 - LDpred2 chain diagnostics moved from `logs/ldpred2_chains.png` to `details/ldpred2/chains.png` (now overlaying all kept chains rather than the first only).
