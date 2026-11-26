@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Allelic SD stop.** Before sBayesR and before the LDpred2 model, variants whose summary-statistic allelic SD disagrees with the LD-reference frequency are counted with the existing LDpred2 rules. At 20% or more, that method stops and does not fit. The tested count, outlier count, and fraction are written to `details/allelic_sd_sbayesr.log` and `details/allelic_sd_ldpred2.log`. A smaller fraction is only recorded there.
+
 ## [2.4.0] - 2026-11-26
 
 ### Added

@@ -87,6 +87,7 @@ run_calc_ldpred2() {
     # and can be copied into details/ldpred2/ by finalize-output.
     local plot_file="${step_dir}/chains.png"
     local summary_file="${step_dir}/summary.tsv"
+    local sd_log="${sumstat_dir}/details/allelic_sd_ldpred2.log"
 
     local which_n="${CFG_WHICHN:-totalN}"
     local -a meta_args=()
@@ -141,6 +142,7 @@ run_calc_ldpred2() {
         --merge-by-rsid "$merge_r"
         --plot-file "$plot_file"
         --summary-file "$summary_file"
+        --sd-log "$sd_log"
     )
     cmd+=("${meta_args[@]}")
 
@@ -158,6 +160,16 @@ run_calc_ldpred2() {
     local rc=0
     if ! "${cmd[@]}" > "$log_file" 2>&1; then
         rc=1
+    fi
+
+    # A sumstat-wide scale failure stops the method. The fraction is in the
+    # details log. Do not publish empty posteriors or mark the step done.
+    if [[ -f "${step_dir}/FAILED_allelic_sd" ]]; then
+        log_error "Allelic SD check stopped LDpred2. See ${sd_log}"
+        return 1
+    fi
+
+    if [[ $rc -ne 0 ]]; then
         log_warn "calc-ldpred2 failed; see ${log_file}"
         if compgen -G "${step_dir}/chr*.snpRes" >/dev/null; then
             :

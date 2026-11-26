@@ -23,6 +23,60 @@ check_calc_posteriors_deps() {
 # MAIN STEP FUNCTION
 # =============================================================================
 
+# Stop sBayesR before GCTB when the filtered sumstat's allelic SDs disagree
+# with the LD-reference frequency on at least 20% of variants. The fraction
+# is written to details/allelic_sd_sbayesr.log either way.
+gate_allelic_sd() {
+    local method="$1"
+    local filtered_dir="$2"
+    local sumstat_dir="$3"
+    local r_script="${SCRIPT_DIR}/lib/scripts/allelic_sd.R"
+    local sd_log="${sumstat_dir}/details/allelic_sd_${method}.log"
+    local trait_type=""
+    local metadata_file=""
+    local rc=0
+    local found=0
+    local f
+
+    for f in "${filtered_dir}"/chr*_filtered.tsv; do
+        [[ -f "$f" ]] || continue
+        found=1
+        break
+    done
+    if [[ $found -eq 0 ]]; then
+        return 0
+    fi
+
+    require_command "Rscript" "Rscript is required for the allelic SD check"
+    require_file "$r_script" "Bundled helper bin/lib/scripts/allelic_sd.R not found"
+
+    [[ -n "${CFG_INPUT:-}" ]] && metadata_file="${CFG_INPUT}/cleaned_metadata.yaml"
+    if [[ -n "$metadata_file" && -f "$metadata_file" ]]; then
+        trait_type=$(awk -F': ' '$1=="stats_TraitType"{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$metadata_file")
+    fi
+
+    local -a cmd=(
+        Rscript "$r_script"
+        --filtered-dir "$filtered_dir"
+        --method "$method"
+        --log "$sd_log"
+    )
+    if [[ -n "$trait_type" ]]; then
+        cmd+=(--trait-type "$trait_type")
+    fi
+
+    "${cmd[@]}" || rc=$?
+    if [[ $rc -eq 2 ]]; then
+        log_error "Allelic SD check stopped sBayesR. See ${sd_log}"
+        return 1
+    fi
+    if [[ $rc -ne 0 ]]; then
+        log_error "Allelic SD check failed (exit ${rc})"
+        return 1
+    fi
+    return 0
+}
+
 run_calc_posteriors() {
     local sumstat_name="$1"
     local specific_chr="${2:-}"  # Optional: run only specific chromosome
@@ -46,7 +100,7 @@ run_calc_posteriors() {
     
     # Check that filter-variants has been run
     require_dir "$filter_dir" "Run 'pgscalculator filter-variants' first"
-    
+
     # Auto-detect single-chromosome runs from config (important for --sbatch-array mode where config is rewritten).
     # `run_pipeline.sh` calls this step with specific_chr="", so we must infer it here.
     if [[ -z "$specific_chr" ]] && [[ -n "${CFG_CHROMOSOMES:-}" ]] && [[ "${CFG_CHROMOSOMES}" =~ ^(chr)?[0-9]+$ ]]; then
@@ -57,6 +111,12 @@ run_calc_posteriors() {
     if [[ -z "$specific_chr" ]] && check_step_completed "$step_dir"; then
         log_info "Step already completed. Use --force to re-run."
         return 0
+    fi
+
+    # Same allelic-SD stop as LDpred2, on this method's filtered sumstat.
+    # Under 20% the fraction is only recorded in details/.
+    if [[ "${DRY_RUN:-0}" -ne 1 ]]; then
+        gate_allelic_sd "sbayesr" "$filter_dir" "$sumstat_dir" || return 1
     fi
 
     invalidate_posterior_dependent_outputs "$sumstat_dir" "sbayesr"

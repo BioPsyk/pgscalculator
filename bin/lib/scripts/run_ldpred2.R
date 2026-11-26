@@ -19,6 +19,12 @@ suppressPackageStartupMessages({
 options(bigstatsr.check.parallel.blas = FALSE)
 options(default.nproc.blas = NULL)
 
+.run_ldpred2_file <- sub(
+    "^--file=", "",
+    grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1]
+)
+source(file.path(dirname(.run_ldpred2_file), "allelic_sd.R"))
+
 fail_with <- function(marker_file, msg) {
     cat("[ERROR]", msg, "\n", sep = "")
     if (nzchar(marker_file)) {
@@ -125,6 +131,8 @@ p <- add_argument(p, "--plot-file", type = "character", default = "",
                   help = "Optional path for LDpred2-auto diagnostic plot (chains.png)")
 p <- add_argument(p, "--summary-file", type = "character", default = "",
                   help = "Optional path for the LDpred2 run diagnostics table (summary.tsv)")
+p <- add_argument(p, "--sd-log", type = "character", default = "",
+                  help = "Path for the allelic SD check log under details/")
 argv <- parse_args(p)
 
 `%||%` <- function(a, b) {
@@ -214,7 +222,8 @@ failed_match <- file.path(out_dir, "FAILED_match")
 failed_sfbm <- file.path(out_dir, "FAILED_sfbm")
 failed_ldsc <- file.path(out_dir, "FAILED_ldsc")
 failed_ldpred2 <- file.path(out_dir, "FAILED_ldpred2")
-for (f in c(failed_match, failed_sfbm, failed_ldsc, failed_ldpred2)) {
+failed_allelic_sd <- file.path(out_dir, "FAILED_allelic_sd")
+for (f in c(failed_match, failed_sfbm, failed_ldsc, failed_ldpred2, failed_allelic_sd)) {
     if (file.exists(f)) unlink(f)
 }
 
@@ -368,42 +377,41 @@ add_diag("n_matched", nrow(df_beta))
 #                            as the 1st percentile of sqrt(0.5 * (n*se^2+b^2))
 trait_type <- normalize_trait_type(argv$trait_type)
 add_diag("trait_type", trait_type)
-sd_ldref <- sqrt(2 * df_beta$af_UKBB * (1 - df_beta$af_UKBB))
-denom <- sqrt(df_beta$n_eff * df_beta$beta_se^2 + df_beta$beta^2)
-sd_y_est <- NA_real_
-if (identical(trait_type, "quantitative")) {
-    sd_y_est <- as.numeric(stats::quantile(
-        sqrt(0.5 * (df_beta$n_eff * df_beta$beta_se^2 + df_beta$beta^2)),
-        probs = 0.01,
-        na.rm = TRUE,
-        names = FALSE
-    ))
-    if (!is.finite(sd_y_est) || sd_y_est <= 0) {
-        fail_with(failed_match, sprintf(
-            "Could not estimate sd(y) for quantitative allelic SD QC (got %s)",
-            fmt_num(sd_y_est)
-        ))
-    }
-    sd_ss <- sd_y_est / denom
+sd_qc <- allelic_sd_assess(
+    df_beta$beta, df_beta$beta_se, df_beta$n_eff, df_beta$af_UKBB, trait_type
+)
+if (!isTRUE(sd_qc$ok)) {
+    fail_with(failed_match, sd_qc$error)
+}
+if (identical(sd_qc$trait_type, "quantitative")) {
     cat(sprintf("[OK] Allelic SD QC: trait_type=quantitative sd(y)=%s\n",
-                fmt_num(sd_y_est)))
-    add_diag("sd_y_est", fmt_num(sd_y_est))
+                fmt_num(sd_qc$sd_y_est)))
+    add_diag("sd_y_est", fmt_num(sd_qc$sd_y_est))
 } else {
-    sd_ss <- 2 / denom
     cat("[OK] Allelic SD QC: trait_type=case-control (factor=2)\n")
     add_diag("sd_y_est", "NA")
 }
-is_bad <- sd_ss < 0.5 * sd_ldref |
-    sd_ss > sd_ldref + 0.1 |
-    sd_ss < 0.05 |
-    sd_ldref < 0.05
-n_bad <- sum(is_bad, na.rm = TRUE)
+n_bad <- sd_qc$n_outlier
+add_diag("n_qc_removed", n_bad)
+add_diag("sd_qc_fraction", sprintf("%.6f", sd_qc$fraction))
+add_diag("sd_qc_action", sd_qc$action)
+write_allelic_sd_log(argv$sd_log, "ldpred2", sd_qc)
+if (identical(sd_qc$action, "stop")) {
+    write_summary()
+    fail_with(
+        failed_allelic_sd,
+        sprintf(
+            "Allelic SD check stopped LDpred2: %.1f%% of %d matched variants fail (stop at %.0f%%). See %s",
+            100 * sd_qc$fraction, sd_qc$n_tested, 100 * ALLELIC_SD_STOP,
+            if (nzchar(argv$sd_log)) argv$sd_log else "the allelic SD log"
+        )
+    )
+}
+is_bad <- sd_qc$is_bad
 if (n_bad > 0) {
     cat(sprintf("[OK] QC: removing %d variants with inconsistent allelic SD\n", n_bad))
     df_beta <- df_beta[!is_bad, , drop = FALSE]
 }
-
-add_diag("n_qc_removed", n_bad)
 if (nrow(df_beta) < 100) {
     fail_with(failed_match, "Too few variants remain after allelic SD QC")
 }
