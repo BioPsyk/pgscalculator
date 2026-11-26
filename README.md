@@ -1,4 +1,4 @@
-# pgscalculator v2.2.0
+# pgscalculator v2.3.0
 
 Modular PGS calculation pipeline with step-by-step control for **sBayesR** and optional **LDpred2** polygenic scoring.
 
@@ -50,7 +50,7 @@ mkdir -p sif
 singularity pull sif/ibp-pgscalculator-base_version-0.8.0.sif docker://biopsyk/ibp-pgscalculator:0.8.0-amd64
 ```
 
-Image version (`docker/VERSION`, currently **0.8.0**) is **independent** of the pipeline version (`VERSION`, **2.2.0**). Rebuild the image only when the Dockerfile changes. `0.8.0` drops the (unused) Nextflow tooling from the base image; `0.7.0` also runs v2 if you already have it.
+Image version (`docker/VERSION`, currently **0.8.0**) is **independent** of the pipeline version (`VERSION`, **2.3.0**). Rebuild the image only when the Dockerfile changes. `0.8.0` drops the (unused) Nextflow tooling from the base image; `0.7.0` also runs v2 if you already have it.
 
 ```bash
 ./scripts/docker-build.sh
@@ -198,7 +198,7 @@ done
 ## Architecture
 
 ```
-pgscalculator v2.2.0
+pgscalculator v2.3.0
 ├── pgscalculator.sh      # Wrapper script (Singularity, SLURM, mounts)
 ├── bin/
 │   ├── pgscalculator        # Main CLI entry point
@@ -399,7 +399,7 @@ To **re-run only LDpred2** (e.g. new LD ref), add `--force` with `--methods ldpr
 See `config.template.yaml` for a complete annotated example. Key sections:
 
 ```yaml
-# pgscalculator v2.2.0 Configuration
+# pgscalculator v2.3.0 Configuration
 
 # Optional: HPC modules to load before running (omit if singularity is already in PATH)
 #modules:
@@ -612,6 +612,7 @@ Default SLURM resource settings (tunable via config):
 
 ## Version History
 
+- **v2.3.0** - Train on the sumstat, LD-reference, and genotype intersection; per-method product flags; opt-in posterior QC
 - **v2.2.0** - LDpred2 method, `methods:` / `--methods`, per-method scores, discovery-mode finalize, incremental runs
 - **v2.1.0** - Dual-position mapfile, finalize step, SLURM driver jobs
 - **v2.0.0** - Modular CLI with step-by-step control

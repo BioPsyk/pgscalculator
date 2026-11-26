@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# pgscalculator v2.2.0 wrapper script
+# pgscalculator v2.3.0 wrapper script
 # Config-first approach: paths in config.yaml, minimal CLI
 
 ################################################################################
@@ -1996,7 +1996,7 @@ config_yaml_container="${outdir_container}${config_yaml_host#${outdir_host}}"
 
 # Copy original config and update paths for container
 cat > "${config_yaml_host}" << EOF
-# pgscalculator v2.2.0 - Auto-generated config for container
+# pgscalculator v2.3.0 - Auto-generated config for container
 # Generated from: ${config_file_host}
 input: ${indir_container}
 outdir: ${outdir_container}
@@ -2215,7 +2215,7 @@ fi
 ################################################################################
 # Execute
 ################################################################################
-echo "Running pgscalculator v2.2.0 in Singularity"
+echo "Running pgscalculator v2.3.0 in Singularity"
 echo "Config: ${config_file_host}"
 echo "Output: ${outdir_host}"
   echo "Command: ${cli_cmd}"

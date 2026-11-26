@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-11-26
+
 ### Added
 
 - **Per-method product flags.** Name only the products to run; anything not named is left as it is. Flags: `--sbayesr-posteriors`, `--sbayesr-scores`, `--sbayesr-benchmark`, `--sbayesr-qc`, `--ldpred2-posteriors`, `--ldpred2-scores`, `--ldpred2-benchmark`. `--steps` keeps the shared phases `prep`, `sumstat`, and `finalize`. With no product flags, `--steps weights,score` and `--methods` keep the previous behavior (weights = posteriors + benchmark, plus sBayesR QC when `sbayesr.posterior_qc.enabled` is true; score = scores).

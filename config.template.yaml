@@ -1,4 +1,4 @@
-# pgscalculator v2.2.0 Configuration
+# pgscalculator v2.3.0 Configuration
 
 # Optional: HPC modules to load before running (e.g., singularity)
 # Omit entirely if singularity is already in PATH.
