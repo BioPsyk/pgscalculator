@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# pgscalculator v2.3.0 wrapper script
+# pgscalculator v2.4.0 wrapper script
 # Config-first approach: paths in config.yaml, minimal CLI
 
 ################################################################################
@@ -27,6 +27,7 @@ function general_usage(){
   echo "  --ldpred2-posteriors   Run LDpred2 posteriors"
   echo "  --ldpred2-scores       Run LDpred2 PGS scores"
   echo "  --ldpred2-benchmark    Run the LDpred2 P+T benchmark"
+  echo "  --ldpred2-qc           Run LDpred2 posterior QC and scores_ldpred2_qcd"
   echo "  --force           Re-run the steps and products named in this command"
   echo "  --sbatch          Submit as SLURM job using sbatch settings from config"
   echo "                   For per-sumstat steps (sumstat/weights/score), this submits a"
@@ -166,7 +167,7 @@ while [ $i -lt ${#paramarray[@]} ]; do
       methods_cli="${paramarray[$((i+1))]}"
       i=$((i+2))
       ;;
-    --sbayesr-posteriors|--sbayesr-scores|--sbayesr-benchmark|--sbayesr-qc|--ldpred2-posteriors|--ldpred2-scores|--ldpred2-benchmark)
+    --sbayesr-posteriors|--sbayesr-scores|--sbayesr-benchmark|--sbayesr-qc|--ldpred2-posteriors|--ldpred2-scores|--ldpred2-benchmark|--ldpred2-qc)
       _prod_flag="${paramarray[$i]#--}"
       _prod_method="${_prod_flag%%-*}"
       _prod_name="${_prod_flag#*-}"
@@ -416,6 +417,7 @@ cfg_inclusion_qc=$(parse_yaml_nested "filters" "inclusion_list.qc" "$config_file
 cfg_genotype_build=$(parse_yaml_value "genotype_build" "$config_file_host")
 cfg_genotype_build="${cfg_genotype_build:-GRCh37}"  # Default to GRCh37
 cfg_liftover_reference=$(parse_yaml_value "liftover_reference" "$config_file_host")
+cfg_genotype_variants=$(parse_yaml_value "genotype_variants" "$config_file_host")
 
 # CLI overrides config
 if [[ -n "$outdir" ]]; then
@@ -638,6 +640,7 @@ score_profile_mapped_dir() {
     score_sbayesr|weights_sbayesr) method="sbayesr" ;;
     score_sbayesr_qcd) method="sbayesr_qcd" ;;
     score_ldpred2) method="ldpred2" ;;
+    score_ldpred2_qcd) method="ldpred2_qcd" ;;
     score) method="sbayesr" ;;
     *) echo ""; return 0 ;;
   esac
@@ -650,6 +653,8 @@ score_profile_mapped_dir() {
     fi
   elif [[ "$method" == "sbayesr_qcd" ]]; then
     echo "${base}/posteriors_mapped_sbayesr_qcd"
+  elif [[ "$method" == "ldpred2_qcd" ]]; then
+    echo "${base}/posteriors_mapped_ldpred2_qcd"
   else
     echo "${base}/posteriors_mapped_ldpred2"
   fi
@@ -1033,7 +1038,7 @@ infold_host=$(realpath "${infold}")
       slurm_mem="${slurm_mem:-64g}"
       slurm_cpus="${slurm_cpus:-16}"
       slurm_time="${slurm_time:-4:00:00}"
-    elif [[ "$step_profile" == "score_sbayesr" || "$step_profile" == "score_sbayesr_qcd" || "$step_profile" == "score_ldpred2" || "$step_profile" == "score" ]]; then
+    elif [[ "$step_profile" == "score_sbayesr" || "$step_profile" == "score_sbayesr_qcd" || "$step_profile" == "score_ldpred2" || "$step_profile" == "score_ldpred2_qcd" || "$step_profile" == "score" ]]; then
       slurm_mem="${slurm_mem:-10g}"
       slurm_cpus="${slurm_cpus:-4}"
       slurm_time="${slurm_time:-0:30:00}"
@@ -1098,7 +1103,7 @@ infold_host=$(realpath "${infold}")
     steps_arg_for_task="${step_profile}"
     if [[ "$step_profile" == "sumstat" ]]; then
       steps_arg_for_task="filter-variants"
-    elif [[ "$step_profile" == "score" || "$step_profile" == "score_sbayesr" || "$step_profile" == "score_sbayesr_qcd" || "$step_profile" == "score_ldpred2" ]]; then
+    elif [[ "$step_profile" == "score" || "$step_profile" == "score_sbayesr" || "$step_profile" == "score_sbayesr_qcd" || "$step_profile" == "score_ldpred2" || "$step_profile" == "score_ldpred2_qcd" ]]; then
       steps_arg_for_task="calc-score"
     elif [[ "$step_profile" == "prep" ]]; then
       # Per-chromosome prep array: build the sBayesR variant-map partial, and
@@ -1142,6 +1147,9 @@ infold_host=$(realpath "${infold}")
         ;;
       score_ldpred2)
         method_flag="--method ldpred2"
+        ;;
+      score_ldpred2_qcd)
+        method_flag="--method ldpred2_qcd"
         ;;
     esac
     [[ -n "$method_flag" ]] && run_cmd="${run_cmd} ${method_flag}"
@@ -1233,6 +1241,7 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
       elif [[ "$step_profile" == score* ]]; then
         local scores_subdir="scores"
         [[ "$step_profile" == "score_ldpred2" ]] && scores_subdir="scores_ldpred2"
+        [[ "$step_profile" == "score_ldpred2_qcd" ]] && scores_subdir="scores_ldpred2_qcd"
         [[ "$step_profile" == "score_sbayesr_qcd" ]] && scores_subdir="scores_sbayesr_qcd"
         n_scores=$(ls "${base_sumstat_out}/${scores_subdir}"/chr*.sscore 2>/dev/null | wc -l | awk '{print $1}')
         if [[ "$n_scores" -lt "$step_chr_count" ]]; then
@@ -1273,7 +1282,20 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
       job_name="pgs_${step_profile}"
     fi
 
-    local steps_arg_for_task="calc-ldpred2,format-posteriors"
+    local steps_arg_for_task=""
+    if [[ "${CFG_PRODUCT_MODE:-legacy}" == "explicit" ]]; then
+      if product_enabled ldpred2 posteriors; then
+        steps_arg_for_task="calc-ldpred2,format-posteriors"
+      fi
+      if product_enabled ldpred2 qc; then
+        steps_arg_for_task="${steps_arg_for_task:+${steps_arg_for_task},}qc-posteriors-ldpred2"
+      fi
+    else
+      steps_arg_for_task="calc-ldpred2,format-posteriors"
+      if posterior_qc_enabled ldpred2; then
+        steps_arg_for_task="${steps_arg_for_task},qc-posteriors-ldpred2"
+      fi
+    fi
     run_cmd="${project_dir}/pgscalculator.sh --config ${config_file_host} --steps ${steps_arg_for_task}"
     [[ -n "$infold" ]] && run_cmd="${run_cmd} -i ${infold}"
     [[ -n "$outdir" ]] && run_cmd="${run_cmd} -o ${outdir}"
@@ -1352,14 +1374,16 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
             exit 1
           fi
         fi
-        if [[ "$_m" == "sbayesr" ]] && product_enabled sbayesr qc; then
-          if ! ls "${base_sumstat_out}/work/scores_sbayesr_qcd"/chr*.sscore >/dev/null 2>&1 \
-            && [[ ! -f "${base_sumstat_out}/scores_sbayesr_qcd.gz" ]]; then
-            >&2 echo "Error: cannot finalize sBayesR QC scores: no scores_sbayesr_qcd outputs"
+        if product_enabled "$_m" qc; then
+          _qcd_scores=$(method_scores_dir_name "${_m}_qcd")
+          _qcd_gz=$(method_scores_gz_name "${_m}_qcd")
+          if ! ls "${base_sumstat_out}/work/${_qcd_scores}"/chr*.sscore >/dev/null 2>&1 \
+            && [[ ! -f "${base_sumstat_out}/${_qcd_gz}" ]]; then
+            >&2 echo "Error: cannot finalize ${_m} QC scores: no ${_qcd_gz} outputs"
             exit 1
           fi
         fi
-        if ! product_enabled "$_m" scores && ! { [[ "$_m" == "sbayesr" ]] && product_enabled sbayesr qc; }; then
+        if ! product_enabled "$_m" scores && ! product_enabled "$_m" qc; then
           _mapped=$(get_method_posteriors_mapped_dir "$base_sumstat_out" "$_m")
           if ! ls "${_mapped}"/chr*.snpRes >/dev/null 2>&1 \
             && [[ ! -f "${base_sumstat_out}/$(method_augmented_gz_name "$_m")" ]]; then
@@ -1544,7 +1568,7 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
     if product_enabled sbayesr posteriors || product_enabled sbayesr qc; then
       submit_array_for_step "weights_sbayesr"
     fi
-    if product_enabled ldpred2 posteriors; then
+    if product_enabled ldpred2 posteriors || product_enabled ldpred2 qc; then
       submit_single_job_for_step "weights_ldpred2"
     fi
     if product_enabled sbayesr benchmark || product_enabled ldpred2 benchmark; then
@@ -1563,6 +1587,14 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
     fi
     if product_enabled ldpred2 scores; then
       submit_array_for_step "score_ldpred2"
+    fi
+    if product_enabled ldpred2 qc; then
+      _qcd_dir="${outdir_host}/sumstats/${sumstat_name}/work/posteriors_mapped_ldpred2_qcd"
+      if method_dir_has_snpres_data "$_qcd_dir"; then
+        submit_array_for_step "score_ldpred2_qcd"
+      else
+        >&2 echo "Warning: --ldpred2-qc produced no QC'd posteriors in ${_qcd_dir}; skipping score_ldpred2_qcd."
+      fi
     fi
   elif [[ "$has_weights" == true ]]; then
     if has_method sbayesr "$CFG_METHODS"; then
@@ -1588,6 +1620,14 @@ rc=\$?; echo \"[INFO] Finished ${step_profile} chr\${CHR} at \$(date) (exit=\$rc
     fi
     if has_method ldpred2 "$CFG_METHODS"; then
       submit_array_for_step "score_ldpred2"
+      if posterior_qc_enabled ldpred2; then
+        _qcd_dir="${outdir_host}/sumstats/${sumstat_name}/work/posteriors_mapped_ldpred2_qcd"
+        if method_dir_has_snpres_data "$_qcd_dir"; then
+          submit_array_for_step "score_ldpred2_qcd"
+        else
+          >&2 echo "Warning: ldpred2.posterior_qc.enabled but no QC'd posteriors in ${_qcd_dir}; skipping score_ldpred2_qcd."
+        fi
+      fi
     fi
   fi
   if [[ "$has_finalize" == true ]]; then
@@ -1803,9 +1843,19 @@ if [[ "$cfg_genotype_build" != "GRCh37" ]] && [[ "$cfg_genotype_build" != "GRCh3
   exit 1
 fi
 
-# Genotypes required for scoring
+# Genotype dosages are required for scoring. A variant list is enough for prep and posteriors.
+if [[ -n "$cfg_genotype_variants" ]]; then
+  if [[ ! -f "$cfg_genotype_variants" ]]; then
+    >&2 echo "Error: genotype_variants file not found: $cfg_genotype_variants"
+    exit 1
+  fi
+fi
 if [[ -z "$cfg_genotypes" ]] || [[ -z "$cfg_genotype_manifest" ]]; then
-  >&2 echo "Warning: genotypes and genotype_manifest should be in config for scoring"
+  if [[ -n "$cfg_genotype_variants" ]]; then
+    >&2 echo "Note: genotype_variants is set. Scoring and benchmark still need genotypes and genotype_manifest."
+  else
+    >&2 echo "Warning: genotypes and genotype_manifest should be in config for scoring"
+  fi
 fi
 
 # Output directory required (from config or CLI)
@@ -1840,6 +1890,11 @@ if [[ -n "$cfg_genotype_manifest" ]] && [[ -f "$cfg_genotype_manifest" ]]; then
   genofile_host=$(realpath "${cfg_genotype_manifest}")
 else
   genofile_host=""
+fi
+
+genotype_variants_host=""
+if [[ -n "$cfg_genotype_variants" ]]; then
+  genotype_variants_host=$(realpath "${cfg_genotype_variants}")
 fi
 
 # Resolve liftover reference path
@@ -1977,6 +2032,17 @@ else
   genofile_container=""
 fi
 
+genotype_variants_container=""
+genotype_variants_mount_host=""
+if [[ -n "$genotype_variants_host" ]]; then
+  if [[ "$genotype_variants_host" == "${project_dir}" || "$genotype_variants_host" == "${project_dir}/"* ]]; then
+    genotype_variants_container="/pgscalculator${genotype_variants_host#${project_dir}}"
+  else
+    genotype_variants_mount_host=$(dirname "${genotype_variants_host}")
+    genotype_variants_container="/genotype_variants/$(basename "${genotype_variants_host}")"
+  fi
+fi
+
 ################################################################################
 # Generate container config.yaml
 ################################################################################
@@ -1996,7 +2062,7 @@ config_yaml_container="${outdir_container}${config_yaml_host#${outdir_host}}"
 
 # Copy original config and update paths for container
 cat > "${config_yaml_host}" << EOF
-# pgscalculator v2.3.0 - Auto-generated config for container
+# pgscalculator v2.4.0 - Auto-generated config for container
 # Generated from: ${config_file_host}
 input: ${indir_container}
 outdir: ${outdir_container}
@@ -2007,13 +2073,17 @@ genotype_build: ${cfg_genotype_build}
 liftover_reference: ${liftover_container}
 EOF
 
+if [[ -n "$genotype_variants_container" ]]; then
+  echo "genotype_variants: ${genotype_variants_container}" >> "${config_yaml_host}"
+fi
+
 # Copy parameters from user's config (skip path keys and references section - handled separately)
 awk '
   BEGIN { in_references = 0 }
   /^references:/ { in_references = 1; next }
   /^[a-zA-Z]/ && in_references { in_references = 0 }
   in_references { next }
-  !/^(ld_reference|genotypes|genotype_manifest|outdir|input|lddir|genodir|genofile|genotype_build|liftover_reference):/ {
+  !/^(ld_reference|genotypes|genotype_manifest|genotype_variants|outdir|input|lddir|genodir|genofile|genotype_build|liftover_reference):/ {
     print
   }
 ' "$config_file_host" >> "${config_yaml_host}"
@@ -2152,6 +2222,10 @@ if [[ -n "$genodir2_host" ]] && [[ -d "$genodir2_host" ]]; then
   mount_opts="${mount_opts} ${mountflag} ${genodir2_host}:${genodir2_container}"
 fi
 
+if [[ -n "$genotype_variants_mount_host" ]] && [[ -d "$genotype_variants_mount_host" ]]; then
+  mount_opts="${mount_opts} ${mountflag} ${genotype_variants_mount_host}:/genotype_variants:ro"
+fi
+
 # Mount liftover reference file (required for dual-position mapfile)
 if [[ -n "$liftover_reference_host" ]] && [[ -f "$liftover_reference_host" ]]; then
   mount_opts="${mount_opts} ${mountflag} ${liftover_reference_host}:${liftover_container}"
@@ -2215,7 +2289,7 @@ fi
 ################################################################################
 # Execute
 ################################################################################
-echo "Running pgscalculator v2.3.0 in Singularity"
+echo "Running pgscalculator v2.4.0 in Singularity"
 echo "Config: ${config_file_host}"
 echo "Output: ${outdir_host}"
   echo "Command: ${cli_cmd}"

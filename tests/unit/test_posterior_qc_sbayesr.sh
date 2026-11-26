@@ -75,6 +75,14 @@ assert_false "disabled helper" sbayesr_posterior_qc_enabled
 assert_eq "qcd scores dir" "$(method_scores_dir_name sbayesr_qcd)" "scores_sbayesr_qcd"
 assert_eq "qcd mapped dir" "$(method_posteriors_mapped_dir_name sbayesr_qcd)" "posteriors_mapped_sbayesr_qcd"
 assert_eq "qcd scores gz" "$(method_scores_gz_name sbayesr_qcd)" "scores_sbayesr_qcd.gz"
+assert_eq "ldpred2 qcd scores dir" "$(method_scores_dir_name ldpred2_qcd)" "scores_ldpred2_qcd"
+assert_eq "ldpred2 qcd mapped dir" "$(method_posteriors_mapped_dir_name ldpred2_qcd)" "posteriors_mapped_ldpred2_qcd"
+assert_eq "ldpred2 qcd scores gz" "$(method_scores_gz_name ldpred2_qcd)" "scores_ldpred2_qcd.gz"
+export CFG_LDPRED2_LD_DIR=/data/ldpred2/hm3_plus
+export CFG_LDPRED2_LD_META_FILE=/data/ldpred2/hm3_plus/map_hm3_plus.rds
+init_product_selection "ldpred2:qc"
+assert_true "ldpred2 qc product enables flag" posterior_qc_enabled ldpred2
+assert_eq "ldpred2 qc factor default" "$(posterior_qc_factor ldpred2)" "5"
 
 # Per-chr QC: |Effect| > 5*|B| flags and drops
 mapped="${tmpdir}/chr22.snpRes"
@@ -101,6 +109,10 @@ kept_ids=$(tail -n +2 "$qcd" | awk -F'\t' '{print $1}' | tr '\n' ' ' | awk '{$1=
 assert_eq "kept ids" "$kept_ids" "g1 g3"
 flag_g2=$(awk -F'\t' '$1=="g2" {print $4}' "$qct")
 assert_eq "g2 flagged" "$flag_g2" "1"
+five_g2=$(awk -F'\t' '$1=="g2" {print $5}' "$qct")
+ratio_g2=$(awk -F'\t' '$1=="g2" {print $6}' "$qct")
+assert_eq "g2 five x abs B" "$five_g2" "0.05"
+assert_eq "g2 abs ratio" "$ratio_g2" "100"
 
 # Discovery of qcd scores
 sumstat_dir="${tmpdir}/sumstats/trait1"

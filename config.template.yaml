@@ -1,4 +1,4 @@
-# pgscalculator v2.3.0 Configuration
+# pgscalculator v2.4.0 Configuration
 
 # Optional: HPC modules to load before running (e.g., singularity)
 # Omit entirely if singularity is already in PATH.
@@ -10,6 +10,11 @@ input: /path/to/cleansumstats/output
 outdir: /path/to/output
 genodir: /path/to/genotypes
 genofile: /path/to/genotype_manifest.tsv
+# Variant list instead of genodir/genofile. Enough for prep and posteriors on a
+# machine that does not have the cohort genotypes. Columns:
+# chr, pos, a1, a2, genotype_id, af, info
+# Scoring and benchmark still require genodir and genofile.
+#genotype_variants: /path/to/genotype_variants.tsv
 lddir: /path/to/ld_reference
 
 # Genome build of the genotype files (GRCh37 or GRCh38)
@@ -85,6 +90,10 @@ sbayesr:
 #  merge_by_rsid: false
 #  seed: 1
 #  threads: 16
+#  # Same post-posterior QC branch as sBayesR (|Effect| > factor * |B|).
+#  posterior_qc:
+#    enabled: false
+#    effect_vs_beta_factor: 5
 
 # Scoring columns (variant_id allele effect)
 score_columns: 1 2 5

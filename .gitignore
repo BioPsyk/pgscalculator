@@ -16,3 +16,6 @@ tests/smoke/**/.config.*.yaml
 
 # Whitepaper (separate doc)
 PGS_DST_whitepaper.md
+
+# Calibration runs live next to the repo, not inside it
+calibration/

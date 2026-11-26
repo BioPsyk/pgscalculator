@@ -467,7 +467,8 @@ steps_have_token() {
 
 # Apply explicit product flags. Empty input leaves legacy mode and CFG_METHODS
 # as load_active_methods set them. Explicit mode narrows CFG_METHODS to the
-# methods named by the flags and turns posterior QC on when --sbayesr-qc is set.
+# methods named by the flags and turns posterior QC on when --sbayesr-qc
+# or --ldpred2-qc is set.
 init_product_selection() {
     local tokens="${1:-}"
     tokens="$(echo "$tokens" | awk '{$1=$1;print}')"
@@ -492,12 +493,7 @@ init_product_selection() {
         esac
         case "$product" in
             posteriors|scores|benchmark) ;;
-            qc)
-                if [[ "$method" != "sbayesr" ]]; then
-                    log_error "Posterior QC is only available for sBayesR (--sbayesr-qc)"
-                    exit 1
-                fi
-                ;;
+            qc) ;;
             *)
                 log_error "Unknown product: '${product}'"
                 exit 1
@@ -522,6 +518,9 @@ init_product_selection() {
 
     if product_enabled sbayesr qc; then
         export CFG_SBAYESR_POSTERIOR_QC_ENABLED="true"
+    fi
+    if product_enabled ldpred2 qc; then
+        export CFG_LDPRED2_POSTERIOR_QC_ENABLED="true"
     fi
     validate_active_methods_config
 }
@@ -578,6 +577,15 @@ invalidate_posterior_dependent_outputs() {
         )
         rm -f "${sumstat_dir}/scores_sbayesr_qcd.gz"
     fi
+    if [[ "$method" == "ldpred2" ]]; then
+        dirs+=(
+            "${work}/scores_ldpred2_qcd"
+            "${work}/scores_combined_ldpred2_qcd"
+            "${work}/posteriors_mapped_ldpred2_qcd"
+            "${work}/posteriors_qc_ldpred2"
+        )
+        rm -f "${sumstat_dir}/scores_ldpred2_qcd.gz"
+    fi
 
     local d
     for d in "${dirs[@]}"; do
@@ -610,12 +618,14 @@ finalize_method_needs_refresh() {
         gz=$(method_scores_gz_name "$method") || return 0
         [[ -f "${sumstat_dir}/${gz}" ]] || return 0
     fi
-    if [[ "$method" == "sbayesr" ]] && product_enabled sbayesr qc; then
-        [[ -f "${sumstat_dir}/scores_sbayesr_qcd.gz" ]] || return 0
-        # combine-scores writes scores_sbayesr_qcd.gz before finalize, so the
+    if product_enabled "$method" qc; then
+        local qcd_gz
+        qcd_gz=$(method_scores_gz_name "${method}_qcd") || return 0
+        [[ -f "${sumstat_dir}/${qcd_gz}" ]] || return 0
+        # combine-scores writes the QC score file before finalize, so the
         # score file can exist while augmented still lacks posterior_qc_pass.
         local qc_dir hdr
-        qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_sbayesr")
+        qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_${method}")
         if compgen -G "${qc_dir}/chr"*_qc.tsv >/dev/null; then
             hdr=$(gzip -dc "${sumstat_dir}/${aug}" 2>/dev/null | head -n 1 || true)
             [[ "$hdr" == *posterior_qc_pass* ]] || return 0
@@ -633,7 +643,7 @@ resolve_slurm_step_settings() {
     step_settings=$(parse_yaml_nested "slurm" "$step_profile" "$config_file")
     if [[ -z "$step_settings" ]]; then
         case "$step_profile" in
-            score_sbayesr|score_sbayesr_qcd|score_ldpred2)
+            score_sbayesr|score_sbayesr_qcd|score_ldpred2|score_ldpred2_qcd)
                 step_settings=$(parse_yaml_nested "slurm" "score" "$config_file")
                 ;;
         esac
@@ -741,38 +751,62 @@ migrate_sumstat_all_step_dirs() {
     for step in formatted filtered filtered_sbayesr filtered_ldpred2 \
         posteriors posteriors_ldpred2 posteriors_mapped posteriors_mapped_ldpred2 \
         posteriors_mapped_sbayesr_qcd posteriors_qc_sbayesr \
-        scores scores_sbayesr_qcd scores_ldpred2 \
-        scores_combined scores_combined_sbayesr scores_combined_sbayesr_qcd scores_combined_ldpred2; do
+        posteriors_mapped_ldpred2_qcd posteriors_qc_ldpred2 \
+        scores scores_sbayesr_qcd scores_ldpred2 scores_ldpred2_qcd \
+        scores_combined scores_combined_sbayesr scores_combined_sbayesr_qcd \
+        scores_combined_ldpred2 scores_combined_ldpred2_qcd; do
         migrate_sumstat_step_dir "$sumstat_dir" "$step"
     done
     migrate_filtered_dirs "$sumstat_dir"
 }
 
-# Opt-in sBayesR posterior QC (sbayesr.posterior_qc.enabled).
-sbayesr_posterior_qc_enabled() {
-    local v="${CFG_SBAYESR_POSTERIOR_QC_ENABLED:-false}"
+# Opt-in posterior QC (method.posterior_qc.enabled). Same rule for both methods:
+# drop a variant when abs(Effect) > factor * abs(matched sumstat beta).
+posterior_qc_enabled() {
+    local method="$1"
+    local v
+    case "$method" in
+        sbayesr) v="${CFG_SBAYESR_POSTERIOR_QC_ENABLED:-false}" ;;
+        ldpred2) v="${CFG_LDPRED2_POSTERIOR_QC_ENABLED:-false}" ;;
+        *) return 1 ;;
+    esac
     case "${v,,}" in
         true|yes|1) return 0 ;;
         *) return 1 ;;
     esac
 }
 
-sbayesr_posterior_qc_factor() {
-    local f="${CFG_SBAYESR_POSTERIOR_QC_EFFECT_VS_BETA_FACTOR:-5}"
+posterior_qc_factor() {
+    local method="$1"
+    local f
+    case "$method" in
+        sbayesr) f="${CFG_SBAYESR_POSTERIOR_QC_EFFECT_VS_BETA_FACTOR:-5}" ;;
+        ldpred2) f="${CFG_LDPRED2_POSTERIOR_QC_EFFECT_VS_BETA_FACTOR:-5}" ;;
+        *) f="5" ;;
+    esac
     if [[ ! "$f" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-        log_warn "sbayesr.posterior_qc.effect_vs_beta_factor='${f}' is invalid; using 5"
+        log_warn "${method}.posterior_qc.effect_vs_beta_factor='${f}' is invalid; using 5"
         f=5
     fi
     echo "$f"
 }
 
+sbayesr_posterior_qc_enabled() {
+    posterior_qc_enabled sbayesr
+}
+
+sbayesr_posterior_qc_factor() {
+    posterior_qc_factor sbayesr
+}
+
 # Per-method work/ step directory names (Phase 1 §5 / §9).
-# sbayesr_qcd is a scoring branch of sBayesR (posterior QC), not a CFG_METHODS entry.
+# *_qcd is a scoring branch of that method (posterior QC), not a CFG_METHODS entry.
 method_scores_dir_name() {
     case "${1:-sbayesr}" in
         sbayesr) echo "scores" ;;
         sbayesr_qcd) echo "scores_sbayesr_qcd" ;;
         ldpred2) echo "scores_ldpred2" ;;
+        ldpred2_qcd) echo "scores_ldpred2_qcd" ;;
         *) return 1 ;;
     esac
 }
@@ -782,6 +816,7 @@ method_posteriors_mapped_dir_name() {
         sbayesr) echo "posteriors_mapped" ;;
         sbayesr_qcd) echo "posteriors_mapped_sbayesr_qcd" ;;
         ldpred2) echo "posteriors_mapped_ldpred2" ;;
+        ldpred2_qcd) echo "posteriors_mapped_ldpred2_qcd" ;;
         *) return 1 ;;
     esac
 }
@@ -789,7 +824,7 @@ method_posteriors_mapped_dir_name() {
 method_filtered_dir_name() {
     case "${1:-sbayesr}" in
         sbayesr|sbayesr_qcd) echo "filtered_sbayesr" ;;
-        ldpred2) echo "filtered_ldpred2" ;;
+        ldpred2|ldpred2_qcd) echo "filtered_ldpred2" ;;
         *) return 1 ;;
     esac
 }
@@ -799,6 +834,7 @@ method_scores_gz_name() {
         sbayesr) echo "scores_sbayesr.gz" ;;
         sbayesr_qcd) echo "scores_sbayesr_qcd.gz" ;;
         ldpred2) echo "scores_ldpred2.gz" ;;
+        ldpred2_qcd) echo "scores_ldpred2_qcd.gz" ;;
         *) return 1 ;;
     esac
 }
@@ -964,6 +1000,9 @@ discover_score_methods() {
     if method_dir_has_score_data "${work_base}/scores_ldpred2"; then
         found="${found:+${found} }ldpred2"
     fi
+    if method_dir_has_score_data "${work_base}/scores_ldpred2_qcd"; then
+        found="${found:+${found} }ldpred2_qcd"
+    fi
     echo "$found"
 }
 
@@ -988,7 +1027,7 @@ order_discovered_methods() {
 sumstat_has_any_scores_gz() {
     local sumstat_dir="$1"
     local gz
-    for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz; do
+    for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz scores_ldpred2_qcd.gz; do
         [[ -f "${sumstat_dir}/${gz}" ]] && return 0
     done
     return 1
@@ -1005,6 +1044,9 @@ order_discovered_score_methods() {
         fi
         if [[ "$m" == "sbayesr" ]] && has_method "sbayesr_qcd" "$discovered"; then
             ordered="${ordered:+${ordered} }sbayesr_qcd"
+        fi
+        if [[ "$m" == "ldpred2" ]] && has_method "ldpred2_qcd" "$discovered"; then
+            ordered="${ordered:+${ordered} }ldpred2_qcd"
         fi
     done
     for m in $discovered; do

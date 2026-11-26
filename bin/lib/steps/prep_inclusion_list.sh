@@ -375,7 +375,8 @@ create_final_inclusion_list() {
     input_count=$(awk 'NR > 1' "$variant_map" | wc -l)
     log_info "Starting with ${input_count} variants from variant map"
     
-    # Create inclusion list with essential columns (only rows with genotype match; used for scoring)
+    # LD reference ∩ genotype panel. filter-variants requires this genotype
+    # match before a variant is sent to sBayesR or LDpred2. Scoring uses it too.
     # Schema: chr(1), pos_b37(2), pos_b38(3), geno_snpid(4), geno_a1(5), geno_a2(6), ldref_snpid(7), ...
     # Format: ldref_snpid, geno_snpid, chr, pos_b37, pos_b38
     echo -e "ldref_snpid\tgeno_snpid\tchr\tpos_b37\tpos_b38" > "${step_dir}/variant_inclusion_list.tsv"
@@ -440,7 +441,13 @@ compute_maf_from_genotypes() {
         log_info "maf_computed.tsv already exists with data, skipping (use --force to recompute)"
         return 0
     fi
-    
+
+    if [[ -n "${CFG_GENOTYPE_VARIANTS:-}" ]]; then
+        log_error "maf_computed.tsv is missing, and genotype_variants does not use plink --freq."
+        log_error "Re-run prep-genotypes so MAF is taken from the variant list af column."
+        return 1
+    fi
+
     if ! command -v plink2 &> /dev/null; then
         log_warn "plink2 not available, cannot compute MAF from genotypes"
         return 1

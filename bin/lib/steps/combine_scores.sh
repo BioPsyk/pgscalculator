@@ -86,7 +86,7 @@ run_combine_scores() {
 
     if [[ -n "$method" ]]; then
         case "$method" in
-            sbayesr|sbayesr_qcd|ldpred2) ;;
+            sbayesr|sbayesr_qcd|ldpred2|ldpred2_qcd) ;;
             *)
                 log_error "Invalid combine-scores method: '${method}'"
                 return 1
@@ -110,6 +110,10 @@ run_combine_scores() {
         fi
         if product_enabled ldpred2 scores; then
             combine_scores_for_method "$sumstat_name" "ldpred2" || return 1
+            ran=1
+        fi
+        if product_enabled ldpred2 qc; then
+            combine_scores_for_method "$sumstat_name" "ldpred2_qcd" || return 1
             ran=1
         fi
         if [[ "$ran" -eq 0 ]]; then

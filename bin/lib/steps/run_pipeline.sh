@@ -66,18 +66,18 @@ run_explicit_products() {
             fi
             CFG_METHOD="$method" run_single_step "format-posteriors" "$sumstat_name" || return 1
         fi
-        if [[ "$method" == "sbayesr" ]] && product_enabled sbayesr qc; then
-            run_single_step "qc-posteriors-sbayesr" "$sumstat_name" || return 1
+        if product_enabled "$method" qc; then
+            run_single_step "qc-posteriors-${method}" "$sumstat_name" || return 1
             local sumstat_dir qcd_dir
             sumstat_dir=$(get_sumstat_dir "${CFG_OUTDIR}" "$sumstat_name")
-            qcd_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "sbayesr_qcd")
+            qcd_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "${method}_qcd")
             if method_dir_has_snpres_data "$qcd_dir"; then
-                CFG_METHOD="sbayesr_qcd" run_single_step "calc-score" "$sumstat_name" || {
+                CFG_METHOD="${method}_qcd" run_single_step "calc-score" "$sumstat_name" || {
                     unset CFG_METHOD || true
                     return 1
                 }
             else
-                log_warn "sbayesr-qc produced no QC'd posteriors in ${qcd_dir}; skipping scores_sbayesr_qcd"
+                log_warn "${method}-qc produced no QC'd posteriors in ${qcd_dir}; skipping scores_${method}_qcd"
             fi
         fi
     done
@@ -186,8 +186,8 @@ run_step_group() {
                     CFG_METHOD="$m" run_single_step "calc-posteriors" "$sumstat_name" || return 1
                 fi
                 CFG_METHOD="$m" run_single_step "format-posteriors" "$sumstat_name" || return 1
-                if [[ "$m" == "sbayesr" ]]; then
-                    run_single_step "qc-posteriors-sbayesr" "$sumstat_name" || return 1
+                if posterior_qc_enabled "$m"; then
+                    run_single_step "qc-posteriors-${m}" "$sumstat_name" || return 1
                 fi
             done
             # calc-benchmark iterates active methods internally; clear CFG_METHOD
@@ -200,14 +200,14 @@ run_step_group() {
             local m
             for m in $methods; do
                 CFG_METHOD="$m" run_single_step "calc-score" "$sumstat_name" || { unset CFG_METHOD || true; return 1; }
-                if [[ "$m" == "sbayesr" ]] && sbayesr_posterior_qc_enabled; then
+                if posterior_qc_enabled "$m"; then
                     local sumstat_dir qcd_dir
                     sumstat_dir=$(get_sumstat_dir "${CFG_OUTDIR}" "$sumstat_name")
-                    qcd_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "sbayesr_qcd")
+                    qcd_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "${m}_qcd")
                     if method_dir_has_snpres_data "$qcd_dir"; then
-                        CFG_METHOD="sbayesr_qcd" run_single_step "calc-score" "$sumstat_name" || { unset CFG_METHOD || true; return 1; }
+                        CFG_METHOD="${m}_qcd" run_single_step "calc-score" "$sumstat_name" || { unset CFG_METHOD || true; return 1; }
                     else
-                        log_warn "sbayesr.posterior_qc.enabled but no QC'd posteriors in ${qcd_dir}; skipping scores_sbayesr_qcd"
+                        log_warn "${m}.posterior_qc.enabled but no QC'd posteriors in ${qcd_dir}; skipping scores_${m}_qcd"
                     fi
                 fi
             done
@@ -260,6 +260,7 @@ run_single_step() {
         # format-posteriors: method via CFG_METHOD / --method (default sbayesr).
         format-posteriors) source "${STEPS_DIR}/format_posteriors.sh"; run_format_posteriors "$sumstat_name" "" "${CFG_METHOD:-sbayesr}"; rc=$?;;
         qc-posteriors-sbayesr) source "${STEPS_DIR}/qc_posteriors_sbayesr.sh"; run_qc_posteriors_sbayesr "$sumstat_name" ""; rc=$?;;
+        qc-posteriors-ldpred2) source "${STEPS_DIR}/qc_posteriors_sbayesr.sh"; run_qc_posteriors_ldpred2 "$sumstat_name" ""; rc=$?;;
         calc-score) source "${STEPS_DIR}/calc_score.sh"; run_calc_score "$sumstat_name" "" "${CFG_METHOD:-sbayesr}"; rc=$?;;
         combine-scores) source "${STEPS_DIR}/combine_scores.sh"; run_combine_scores "$sumstat_name"; rc=$?;;
         finalize-output) source "${STEPS_DIR}/finalize_output.sh"; run_finalize_output "$sumstat_name"; rc=$?;;

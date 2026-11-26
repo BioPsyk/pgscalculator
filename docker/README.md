@@ -4,7 +4,7 @@ The Singularity/Docker image has its **own** version in `docker/VERSION`, separa
 
 | File | Meaning | When to bump |
 |------|---------|----------------|
-| `VERSION` | pgscalculator v2 CLI / wrapper release (e.g. `2.3.0`) | Pipeline features, shell/R scripts under `bin/` |
+| `VERSION` | pgscalculator v2 CLI / wrapper release (e.g. `2.4.0`) | Pipeline features, shell/R scripts under `bin/` |
 | `docker/VERSION` | Container base image (e.g. `0.8.0`) | Only when `docker/Dockerfile` changes (new tools, R packages, system libs) |
 
 **0.8.0** — `docker/Dockerfile` no longer bundles Nextflow (v1 was retired; v2 is pure

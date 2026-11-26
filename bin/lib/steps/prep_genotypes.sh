@@ -11,11 +11,16 @@
 check_prep_genotypes_deps() {
     require_command "awk" "awk is required for text processing"
     require_command "sort" "sort is required for sorting variant lists"
-    
-    # Check config variables
-    validate_required_config "CFG" "GENODIR" "GENOFILE" "OUTDIR"
-    
-    # Check genotype files exist
+
+    validate_required_config "CFG" "OUTDIR"
+
+    # A variant list replaces the plink panel for prep. Scoring still needs genotypes.
+    if [[ -n "${CFG_GENOTYPE_VARIANTS:-}" ]]; then
+        require_file "${CFG_GENOTYPE_VARIANTS}" "genotype_variants file not found"
+        return 0
+    fi
+
+    validate_required_config "CFG" "GENODIR" "GENOFILE"
     require_file "${CFG_GENOFILE}" "Genotype manifest file not found"
     require_dir "${CFG_GENODIR}" "Genotype directory not found"
 }
@@ -42,23 +47,27 @@ run_prep_genotypes() {
         return 0
     fi
     
-    log_substep "Reading genotype manifest: ${CFG_GENOFILE}"
-    
-    local genodir="${CFG_GENODIR}"
-    local genofile="${CFG_GENOFILE}"
-    local geno_format
-    geno_format=$(detect_geno_format "$genofile")
-    
-    log_info "Detected genotype format: $geno_format"
-    
-    # Process based on format
-    if [[ "$geno_format" == "plink2" ]]; then
-        process_plink2_genotypes "$genofile" "$genodir" "$step_dir"
-    elif [[ "$geno_format" == "plink1" ]]; then
-        process_plink1_genotypes "$genofile" "$genodir" "$step_dir"
+    if [[ -n "${CFG_GENOTYPE_VARIANTS:-}" ]]; then
+        log_substep "Reading genotype variant list: ${CFG_GENOTYPE_VARIANTS}"
+        process_variant_list "${CFG_GENOTYPE_VARIANTS}" "$step_dir" "$outdir" || return 1
     else
-        log_error "Unknown genotype format. Expected plink1 (bed/bim/fam) or plink2 (pgen/pvar/psam)"
-        exit 1
+        log_substep "Reading genotype manifest: ${CFG_GENOFILE}"
+
+        local genodir="${CFG_GENODIR}"
+        local genofile="${CFG_GENOFILE}"
+        local geno_format
+        geno_format=$(detect_geno_format "$genofile")
+
+        log_info "Detected genotype format: $geno_format"
+
+        if [[ "$geno_format" == "plink2" ]]; then
+            process_plink2_genotypes "$genofile" "$genodir" "$step_dir"
+        elif [[ "$geno_format" == "plink1" ]]; then
+            process_plink1_genotypes "$genofile" "$genodir" "$step_dir"
+        else
+            log_error "Unknown genotype format. Expected plink1 (bed/bim/fam) or plink2 (pgen/pvar/psam)"
+            exit 1
+        fi
     fi
     
     # Create combined sorted SNP list
@@ -150,6 +159,121 @@ process_plink1_genotypes() {
         
         log_debug "Wrote formatted pvar for chr${chr}"
     done
+}
+
+# genotype_variants.tsv columns: chr, pos, a1, a2, genotype_id, af, info.
+# Writes the same chr{N}_pvar_fmt tables as the plink path (chr:pos, a1, a2, id)
+# and prep/references/maf_computed.tsv from af (minor allele frequency).
+process_variant_list() {
+    local list_file="$1"
+    local step_dir="$2"
+    local outdir="$3"
+
+    local prep_dir
+    prep_dir=$(get_prep_dir "$outdir")
+    local ref_dir="${prep_dir}/references"
+    ensure_dir "$step_dir"
+    ensure_dir "$ref_dir"
+
+    local stage="${step_dir}/.variant_list_stage"
+    rm -rf "$stage"
+    ensure_dir "$stage"
+    local allow="${stage}/chr_allow"
+    get_chromosomes > "$allow"
+
+    local snplist="${stage}/snplist_unsorted"
+    local maf_output="${ref_dir}/maf_computed.tsv"
+    local maf_stage="${stage}/maf_computed.tsv"
+    : > "$snplist"
+
+    if ! awk -F'\t' -v OFS='\t' -v step_dir="$stage" -v allow="$allow" -v snplist="$snplist" -v maf_out="$maf_stage" '
+        BEGIN {
+            while ((getline line < allow) > 0) {
+                gsub(/\r/, "", line)
+                if (line != "") allowed[line] = 1
+            }
+            close(allow)
+            req["chr"] = 1; req["pos"] = 1; req["a1"] = 1; req["a2"] = 1
+            req["genotype_id"] = 1; req["af"] = 1
+        }
+        NR == 1 {
+            gsub(/\r/, "", $0)
+            for (i = 1; i <= NF; i++) col[$i] = i
+            missing = ""
+            for (name in req) if (!(name in col)) missing = missing " " name
+            if (missing != "") {
+                printf "genotype_variants is missing columns:%s\n", missing > "/dev/stderr"
+                header_bad = 1
+                exit 2
+            }
+            print "GENO_ID", "MAF" > maf_out
+            next
+        }
+        {
+            gsub(/\r/, "", $0)
+            if ($0 == "") next
+            chr = $(col["chr"]); pos = $(col["pos"])
+            a1 = toupper($(col["a1"])); a2 = toupper($(col["a2"]))
+            id = $(col["genotype_id"]); af = $(col["af"])
+            sub(/^chr/, "", chr)
+            if (!(chr in allowed)) { skipped++; next }
+            if (chr !~ /^[0-9]+$/ || pos !~ /^[0-9]+$/ || a1 == "" || a2 == "" || id == "" || af !~ /^-?[0-9]+(\.[0-9]+)?$/) {
+                bad++
+                next
+            }
+            afn = af + 0
+            if (afn < 0 || afn > 1) { bad++; next }
+            pvar = step_dir "/chr" chr "_pvar_fmt"
+            print chr ":" pos, a1, a2, id > pvar
+            print id >> snplist
+            if (!(id in seen)) {
+                seen[id] = 1
+                maf = (afn > 0.5) ? (1 - afn) : afn
+                printf "%s\t%.6f\n", id, maf > maf_out
+            }
+            n++
+        }
+        END {
+            if (header_bad) exit 2
+            if (bad > 0) {
+                printf "genotype_variants has %d invalid rows (chr, pos, alleles, genotype_id, or af outside 0-1)\n", bad > "/dev/stderr"
+                exit 2
+            }
+            if (n == 0) {
+                printf "genotype_variants produced no variants for the requested chromosomes\n" > "/dev/stderr"
+                exit 2
+            }
+            printf "%d\t%d\n", n + 0, skipped + 0
+        }
+    ' "$list_file" > "${stage}/counts"; then
+        log_error "Failed to read genotype variant list: ${list_file}"
+        rm -rf "$stage"
+        return 1
+    fi
+
+    local n_written n_skipped
+    IFS=$'\t' read -r n_written n_skipped < "${stage}/counts"
+
+    rm -f "${step_dir}"/chr*_pvar_fmt
+    local staged
+    for staged in "${stage}"/chr*_pvar_fmt; do
+        [[ -f "$staged" ]] || continue
+        mv "$staged" "${step_dir}/"
+    done
+    mv "$snplist" "${step_dir}/snplist_unsorted"
+    mv "$maf_stage" "$maf_output"
+
+    local chr
+    for chr in $(get_chromosomes); do
+        if [[ ! -f "${step_dir}/chr${chr}_pvar_fmt" ]]; then
+            : > "${step_dir}/chr${chr}_pvar_fmt"
+            log_warn "No genotype-list variants for chromosome ${chr}"
+        fi
+    done
+    rm -rf "$stage"
+
+    log_info "Wrote ${n_written} variant-list rows (${n_skipped:-0} outside the chromosome set)"
+    log_info "MAF from variant list: ${maf_output}"
 }
 
 create_combined_snplist() {

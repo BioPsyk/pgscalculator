@@ -132,10 +132,6 @@ run_finalize_output() {
     log_substep "Copying configuration to details/"
     copy_config_to_details "$outdir" "$step_dir"
     
-    # Step 5: Generate run summary
-    log_substep "Generating run summary"
-    generate_run_summary "$sumstat_dir" "$step_dir"
-
     # Step 6: Generate stepwise details TSVs
     log_substep "Generating stepwise details"
     generate_stepwise_details "$sumstat_dir" "$step_dir"
@@ -145,6 +141,18 @@ run_finalize_output() {
         log_substep "Collecting LDpred2 diagnostics"
         generate_ldpred2_details "$sumstat_dir" "$step_dir"
     fi
+
+    # Step 8: Copy per-chromosome posterior tables into details/ so they are
+    # part of the user-facing output (and survive --cleanup of work/).
+    log_substep "Publishing posterior files to details/"
+    publish_posterior_files "$sumstat_dir" "$step_dir"
+
+    log_substep "Publishing posterior QC removals to details/"
+    publish_posterior_qc_removed "$sumstat_dir" "$step_dir"
+
+    # Step 5: Generate run summary (after posterior files, so it can count them)
+    log_substep "Generating run summary"
+    generate_run_summary "$sumstat_dir" "$step_dir"
 
     # Mark step as completed
     mark_step_completed "$step_dir"
@@ -367,12 +375,12 @@ write_augmented_sumstat_for_method() {
     local maf_col=$((ncol + 1))
     ncol=$maf_col
 
-    # Optional posterior_qc_pass for sBayesR when qc-posteriors-sbayesr produced tables.
+    # Optional posterior_qc_pass when qc-posteriors-<method> produced tables.
     # flagged=1 → pass=0, flagged=0 → pass=1; variants without a QC row → NA.
     local qc_pass_col=0
-    if [[ "$method" == "sbayesr" ]]; then
+    if [[ "$method" == "sbayesr" || "$method" == "ldpred2" ]]; then
         local qc_dir
-        qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_sbayesr")
+        qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_${method}")
         local have_qc=0
         for chr in $(get_chromosomes); do
             [[ -f "${qc_dir}/chr${chr}_qc.tsv" ]] && { have_qc=1; break; }
@@ -459,6 +467,76 @@ generate_ldpred2_details() {
     fi
 }
 
+# Copy post-posterior QC removals into details/posterior_qc/.
+# One file per method: variants with |Effect| > factor * |B|, and the values
+# that failed them (B, Effect, five_x_abs_B, abs_ratio).
+publish_posterior_qc_removed() {
+    local sumstat_dir="$1"
+    local details_dir="$2"
+    local method src out_dir
+    out_dir="${details_dir}/posterior_qc"
+    for method in sbayesr ldpred2; do
+        src=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_${method}")
+        if [[ -f "${src}/removed.tsv" ]]; then
+            ensure_dir "$out_dir"
+            cp -f "${src}/removed.tsv" "${out_dir}/${method}_removed.tsv"
+            log_info "Wrote ${out_dir}/${method}_removed.tsv"
+        fi
+    done
+}
+
+# Copy each method's per-chromosome .snpRes into details/posteriors/<method>/.
+# These are the raw posterior tables (sBayesR and LDpred2), not the
+# genotype-mapped copies used for scoring on this genotype panel.
+publish_posterior_files() {
+    local sumstat_dir="$1"
+    local details_dir="$2"
+
+    publish_one_method_posteriors "$sumstat_dir" "$details_dir" "sbayesr" "posteriors"
+    publish_one_method_posteriors "$sumstat_dir" "$details_dir" "ldpred2" "posteriors_ldpred2"
+}
+
+publish_one_method_posteriors() {
+    local sumstat_dir="$1"
+    local details_dir="$2"
+    local method="$3"
+    local step="$4"
+
+    local src
+    src=$(get_sumstat_step_dir "$sumstat_dir" "$step")
+    [[ -d "$src" ]] || return 0
+
+    local f
+    local -a files=()
+    for f in "${src}"/chr*.snpRes; do
+        [[ -f "$f" ]] || continue
+        files+=("$f")
+    done
+    [[ ${#files[@]} -gt 0 ]] || return 0
+
+    local out_dir="${details_dir}/posteriors/${method}"
+    ensure_dir "$out_dir"
+    rm -f "${out_dir}"/chr*.snpRes
+
+    local manifest="${out_dir}/files.tsv"
+    local base n bytes
+    {
+        printf 'file\tn_variants\tbytes\n'
+        for f in "${files[@]}"; do
+            base=$(basename "$f")
+            cp -f "$f" "${out_dir}/${base}"
+            n=$(wc -l < "$f" | awk '{print $1}')
+            if [[ "$n" -gt 0 ]]; then
+                n=$((n - 1))
+            fi
+            bytes=$(wc -c < "$f" | awk '{print $1}')
+            printf '%s\t%s\t%s\n' "$base" "$n" "$bytes"
+        done
+    } > "$manifest"
+
+    log_info "Wrote ${method} posterior files to ${out_dir}/ (${#files[@]} chromosomes)"
+}
+
 copy_config_to_details() {
     local outdir="$1"
     local details_dir="$2"
@@ -486,7 +564,7 @@ generate_run_summary() {
         echo "Output files:"
         
         local gz
-        for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz; do
+        for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz scores_ldpred2_qcd.gz; do
             if [[ -f "${sumstat_dir}/${gz}" ]]; then
                 local score_count
                 score_count=$(zcat "${sumstat_dir}/${gz}" | wc -l)
@@ -516,6 +594,21 @@ generate_run_summary() {
             vm_count=$((vm_count - 1))
             echo "  - variant_map.gz: ${vm_count} variants"
         fi
+
+        local method manifest nfiles nvar
+        local wrote_posteriors=0
+        for method in sbayesr ldpred2; do
+            manifest="${details_dir}/posteriors/${method}/files.tsv"
+            [[ -f "$manifest" ]] || continue
+            if [[ "$wrote_posteriors" -eq 0 ]]; then
+                echo ""
+                echo "Posterior files:"
+                wrote_posteriors=1
+            fi
+            nfiles=$(awk 'NR>1 {c++} END {print c+0}' "$manifest")
+            nvar=$(awk -F'\t' 'NR>1 {s+=$2} END {print s+0}' "$manifest")
+            echo "  - details/posteriors/${method}/: ${nfiles} chromosomes, ${nvar} variant rows"
+        done
         
         echo ""
         echo "Chromosomes processed:"
@@ -596,7 +689,7 @@ generate_stepwise_details() {
         fi
     fi
     local scores_primary=""
-    for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz; do
+    for gz in scores_sbayesr.gz scores_sbayesr_qcd.gz scores_ldpred2.gz scores_ldpred2_qcd.gz; do
         if [[ -f "${sumstat_dir}/${gz}" ]]; then
             scores_primary="${sumstat_dir}/${gz}"
             break

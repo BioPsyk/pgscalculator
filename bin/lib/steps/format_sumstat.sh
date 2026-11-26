@@ -1,6 +1,8 @@
 #!/bin/bash
 # pgscalculator v2 - format-sumstat step
 # Format summary statistics: split by chromosome (GRCh38 native coordinates)
+# Drop EAF_1KG here. Allele frequency is the sumstat EAF column, or the LD
+# reference frequency filled in by filter-variants when that column is missing.
 # (N/EAF/B/SE derivation happens AFTER filtering in filter-variants step)
 #
 # Note: With the dual-position variant_map (pos_b37 + pos_b38), we no longer need
@@ -101,14 +103,26 @@ split_by_chromosome() {
     # Single pass: decompress, filter NA chr/pos, split by chromosome
     zcat "$input_grch38" | \
         awk -F'\t' -v OFS='\t' -v outdir="$outdir" '
+        function emit(    i, out, started) {
+            out = ""
+            started = 0
+            for (i=1; i<=NF; i++) {
+                if (i == drop_1kg) continue
+                if (!started) { out = $i; started = 1 }
+                else out = out OFS $i
+            }
+            return out
+        }
         NR == 1 {
-            header = $0
+            drop_1kg = 0
             for(i=1; i<=NF; i++) {
                 if($i == "CHR" || $i == "chr" || $i == "#CHR") chr_col = i
                 if($i == "POS" || $i == "pos") pos_col = i
+                if($i == "EAF_1KG") drop_1kg = i
             }
             if (!chr_col) chr_col = 1
             if (!pos_col) pos_col = 2
+            header = emit()
             next
         }
         {
@@ -127,7 +141,7 @@ split_by_chromosome() {
                 print header > outfile
                 seen[chr] = 1
             }
-            print > outfile
+            print emit() > outfile
         }
         END {
             for (c in seen) count++

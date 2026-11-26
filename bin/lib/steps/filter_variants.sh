@@ -530,8 +530,19 @@ build_sumstat_map_and_reduce_chr() {
         -v out_map="$out_map" -v out_sumstat="$out_sumstat" \
         -v target_chr="$chr" \
         -v list_gt="$list_gt" -v list_ss="$list_ss" -v list_ld="$list_ld" -v list_qc="$list_qc" '
+        function without_1kg(    i, out, started) {
+            out = ""
+            started = 0
+            for (i=1; i<=NF; i++) {
+                if (i == drop_1kg) continue
+                if (!started) { out = $i; started = 1 }
+                else out = out OFS $i
+            }
+            return out
+        }
         BEGIN {
             c["A"]="T"; c["T"]="A"; c["C"]="G"; c["G"]="C"
+            drop_1kg = 0
             if (list_gt != "" && list_gt != "NA") {
                 while ((getline < list_gt) > 0) {
                     if ($1 != "") gt[$1]=1
@@ -603,13 +614,13 @@ build_sumstat_map_and_reduce_chr() {
                 else if ($i=="EffectAllele" || $i=="A1" || $i=="effect_allele") a1_c=i
                 else if ($i=="OtherAllele" || $i=="A2" || $i=="other_allele") a2_c=i
                 else if ($i=="EAF") eaf_c=i
+                else if ($i=="EAF_1KG") drop_1kg=i
             }
             if (!eaf_c) {
                 eaf_c = NF + 1
                 header_extra="EAF"
             }
-            out = $1
-            for (i=2;i<=NF;i++) out = out OFS $i
+            out = without_1kg()
             if (header_extra!="") out = out OFS header_extra
             out = out OFS "LDREF_SNPID" OFS "GENO_ID"
             print out > out_sumstat
@@ -649,8 +660,7 @@ build_sumstat_map_and_reduce_chr() {
             if (header_extra == "") {
                 $eaf_c = eaf_v
             }
-            out = $1
-            for (i=2;i<=NF;i++) out = out OFS $i
+            out = without_1kg()
             if (header_extra!="") out = out OFS eaf_v
             out = out OFS ld_id[matched_idx] OFS geno_id[matched_idx]
             print out > out_sumstat
@@ -750,8 +760,19 @@ build_sumstat_map_and_reduce() {
     awk -F'\t' -v OFS='\t' \
         -v out_map="$map_tmp" -v out_sumstat="$reduced_tmp" \
         -v list_gt="$list_gt" -v list_ss="$list_ss" -v list_ld="$list_ld" -v list_qc="$list_qc" '
+        function without_1kg(    i, out, started) {
+            out = ""
+            started = 0
+            for (i=1; i<=NF; i++) {
+                if (i == drop_1kg) continue
+                if (!started) { out = $i; started = 1 }
+                else out = out OFS $i
+            }
+            return out
+        }
         BEGIN {
             c["A"]="T"; c["T"]="A"; c["C"]="G"; c["G"]="C"
+            drop_1kg = 0
             if (list_gt != "" && list_gt != "NA") {
                 while ((getline < list_gt) > 0) {
                     if ($1 != "") gt[$1]=1
@@ -821,14 +842,14 @@ build_sumstat_map_and_reduce() {
                 else if ($i=="EffectAllele" || $i=="A1" || $i=="effect_allele") a1_c=i
                 else if ($i=="OtherAllele" || $i=="A2" || $i=="other_allele") a2_c=i
                 else if ($i=="EAF") eaf_c=i
+                else if ($i=="EAF_1KG") drop_1kg=i
             }
             if (!eaf_c) {
                 eaf_c = NF + 1
                 header_extra="EAF"
             }
             # Write header with appended LDREF_SNPID and GENO_ID
-            out = $1
-            for (i=2;i<=NF;i++) out = out OFS $i
+            out = without_1kg()
             if (header_extra!="") out = out OFS header_extra
             out = out OFS "LDREF_SNPID" OFS "GENO_ID"
             print out > out_sumstat
@@ -868,8 +889,7 @@ build_sumstat_map_and_reduce() {
             if (header_extra == "") {
                 $eaf_c = eaf_v
             }
-            out = $1
-            for (i=2;i<=NF;i++) out = out OFS $i
+            out = without_1kg()
             if (header_extra!="") out = out OFS eaf_v
             out = out OFS ld_id[idx] OFS geno_id[idx]
             print out > out_sumstat
@@ -1167,8 +1187,8 @@ force_eaf() {
     local output="$2"
     local ldref_eaf_file="$3"
     
-    # If ldref_eaf.tsv exists, use it as preferred fallback
-    # Priority: EAF (from sumstat) > ldref_eaf (from LD reference) > EAF_1KG (last resort)
+    # Priority: EAF from the sumstat, otherwise the LD-reference frequency.
+    # EAF_1KG is not a frequency source.
     if [[ -f "$ldref_eaf_file" ]]; then
         log_debug "Using LD reference EAF as fallback from: $ldref_eaf_file"
         
@@ -1223,7 +1243,6 @@ force_eaf() {
                 for(i=1; i<=NF; i++) {
                     header[i] = $i
                     if($i == "EAF") eaf_col = i
-                    if($i == "EAF_1KG") eaf_1kg_col = i
                     if($i == "A1" || $i == "EffectAllele") a1_col = i
                 }
                 need_align = (a1_col ? 1 : 0)
@@ -1248,38 +1267,14 @@ force_eaf() {
                             # Cannot align, use as-is (assume A2 is effect allele in ldref)
                             $eaf_col = ldref_freq
                         }
-                    } else if (eaf_1kg_col && $eaf_1kg_col != "NA" && $eaf_1kg_col != "") {
-                        # Last resort: use EAF_1KG
-                        $eaf_col = $eaf_1kg_col
                     }
                 }
                 print
             }
         ' "$ldref_eaf_file" "$input" > "$output"
     else
-        # No ldref_eaf file, fall back to old behavior (EAF_1KG)
-        log_debug "No LD reference EAF file found, using EAF_1KG as fallback"
-    
-    awk -F'\t' -v OFS='\t' '
-        NR == 1 {
-            has_eaf = 0
-            has_eaf_1kg = 0
-            for(i=1; i<=NF; i++) {
-                header[i] = $i
-                if($i == "EAF") { eaf_col = i; has_eaf = 1 }
-                if($i == "EAF_1KG") { eaf_1kg_col = i; has_eaf_1kg = 1 }
-            }
-            print
-            next
-        }
-        {
-            if (has_eaf && ($eaf_col == "NA" || $eaf_col == "") && has_eaf_1kg) {
-                # Use EAF_1KG as fallback
-                $eaf_col = $eaf_1kg_col
-            }
-            print
-        }
-    ' "$input" > "$output"
+        log_debug "No LD reference EAF file found; leaving EAF unchanged."
+        cp -f "$input" "$output"
     fi
 }
 

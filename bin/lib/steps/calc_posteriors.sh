@@ -267,7 +267,21 @@ format_for_sbayesr() {
     ')
     a1_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="A1"||$i=="EffectAllele"||$i=="effect_allele") {print i; exit}}')
     a2_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="A2"||$i=="OtherAllele"||$i=="other_allele") {print i; exit}}')
-    freq_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="EAF"||$i=="Freq"||$i=="freq"||$i=="EAF_1KG") {print i; exit}}')
+    # Own EAF first. Never EAF_1KG: that column is 1000 Genomes frequency and
+    # is dropped in format-sumstat. A first-match scan would still pick it when
+    # it sits to the left of the EAF column filter-variants fills from the LD reference.
+    freq_col=$(echo "$header" | awk -F"$fs" '
+        function findcol(name,    i) {
+            for (i=1; i<=NF; i++) if ($i==name) return i
+            return 0
+        }
+        {
+            c = findcol("EAF")
+            if (!c) c = findcol("Freq")
+            if (!c) c = findcol("freq")
+            if (c) print c
+        }
+    ')
     beta_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="B"||$i=="BETA"||$i=="beta") {print i; exit}}')
     se_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="SE"||$i=="se") {print i; exit}}')
     p_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="P"||$i=="p"||$i=="pval") {print i; exit}}')

@@ -1,4 +1,4 @@
-# pgscalculator v2.3.0
+# pgscalculator v2.4.0
 
 Modular PGS calculation pipeline with step-by-step control for **sBayesR** and optional **LDpred2** polygenic scoring.
 
@@ -50,7 +50,7 @@ mkdir -p sif
 singularity pull sif/ibp-pgscalculator-base_version-0.8.0.sif docker://biopsyk/ibp-pgscalculator:0.8.0-amd64
 ```
 
-Image version (`docker/VERSION`, currently **0.8.0**) is **independent** of the pipeline version (`VERSION`, **2.3.0**). Rebuild the image only when the Dockerfile changes. `0.8.0` drops the (unused) Nextflow tooling from the base image; `0.7.0` also runs v2 if you already have it.
+Image version (`docker/VERSION`, currently **0.8.0**) is **independent** of the pipeline version (`VERSION`, **2.4.0**). Rebuild the image only when the Dockerfile changes. `0.8.0` drops the (unused) Nextflow tooling from the base image; `0.7.0` also runs v2 if you already have it.
 
 ```bash
 ./scripts/docker-build.sh
@@ -81,6 +81,8 @@ input: /path/to/cleansumstats/output
 outdir: /path/to/output
 genodir: /path/to/genotypes
 genofile: /path/to/genotype_manifest.tsv
+# Or, instead of genodir/genofile, a variant list for prep and posteriors:
+#genotype_variants: /path/to/genotype_variants.tsv
 lddir: /path/to/ld_reference
 
 # Genome build of the genotype files
@@ -198,7 +200,7 @@ done
 ## Architecture
 
 ```
-pgscalculator v2.3.0
+pgscalculator v2.4.0
 ├── pgscalculator.sh      # Wrapper script (Singularity, SLURM, mounts)
 ├── bin/
 │   ├── pgscalculator        # Main CLI entry point
@@ -249,7 +251,7 @@ pgscalculator v2.3.0
 | 8 | `calc-benchmark` | Benchmark scores (MAF filter + LD pruning; method-agnostic) |
 | 9 | `calc-score --method` | Calculate PGS with plink2 per chromosome per method |
 | 10 | `combine-scores` | Merge per-chr scores into `scores_<method>.gz` |
-| 11 | `finalize-output` | Per-method `augmented_<method>.gz` + `bench_score_<method>.gz`, `variant_map.gz`, LDpred2 diagnostics (method-aware, incremental-safe) |
+| 11 | `finalize-output` | Per-method `augmented_<method>.gz` + `bench_score_<method>.gz`, `variant_map.gz`, LDpred2 diagnostics, and raw posterior tables under `details/posteriors/` (method-aware, incremental-safe) |
 
 ## Usage
 
@@ -399,7 +401,7 @@ To **re-run only LDpred2** (e.g. new LD ref), add `--force` with `--methods ldpr
 See `config.template.yaml` for a complete annotated example. Key sections:
 
 ```yaml
-# pgscalculator v2.3.0 Configuration
+# pgscalculator v2.4.0 Configuration
 
 # Optional: HPC modules to load before running (omit if singularity is already in PATH)
 #modules:
@@ -410,6 +412,8 @@ input: /path/to/cleansumstats/output
 outdir: /path/to/output
 genodir: /path/to/genotypes
 genofile: /path/to/genotype_manifest.tsv
+# Or, instead of genodir/genofile, a variant list for prep and posteriors:
+#genotype_variants: /path/to/genotype_variants.tsv
 lddir: /path/to/ld_reference
 
 # Genome build of the genotype files (GRCh37 or GRCh38)
@@ -529,6 +533,9 @@ outdir/
         │   ├── steps.tsv              # Per-step variant counts
         │   ├── config.yaml            # Config used for this run
         │   ├── run_summary.txt        # Run summary
+        │   ├── posteriors/            # Raw per-chr posterior tables (copied from work/)
+        │   │   ├── sbayesr/           # chr*.snpRes + files.tsv
+        │   │   └── ldpred2/           # chr*.snpRes + files.tsv
         │   └── ldpred2/               # LDpred2 diagnostics (when run)
         │       ├── summary.tsv        # h2, p, alpha, intercept, match/QC/chain counts
         │       └── chains.png         # LDpred2-auto p/h2 sampling paths (kept chains)
@@ -612,6 +619,7 @@ Default SLURM resource settings (tunable via config):
 
 ## Version History
 
+- **v2.4.0** - Variant list in place of genotypes; LDpred2 posterior QC; publish raw posterior tables; do not use 1000 Genomes allele frequency
 - **v2.3.0** - Train on the sumstat, LD-reference, and genotype intersection; per-method product flags; opt-in posterior QC
 - **v2.2.0** - LDpred2 method, `methods:` / `--methods`, per-method scores, discovery-mode finalize, incremental runs
 - **v2.1.0** - Dual-position mapfile, finalize step, SLURM driver jobs

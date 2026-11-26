@@ -124,6 +124,15 @@ assert_eq "refresh when QC column missing" "$(finalize_method_needs_refresh "$su
 printf 'RSID\tpostEffect\tposterior_qc_pass\nrs1\t0.1\t1\n' | gzip -c > "${sumstat}/augmented_sbayesr.gz"
 assert_eq "no refresh when QC column present" "$(finalize_method_needs_refresh "$sumstat" sbayesr && echo yes || echo no)" "no"
 
+init_product_selection "ldpred2:qc"
+mkdir -p "${work}/posteriors_qc_ldpred2"
+echo -e "ID\tB\tEffect\tflagged\nx\t0.1\t0.2\t0" > "${work}/posteriors_qc_ldpred2/chr22_qc.tsv"
+echo qcd > "${sumstat}/scores_ldpred2_qcd.gz"
+printf 'RSID\tpostEffect\nrs1\t0.1\n' | gzip -c > "${sumstat}/augmented_ldpred2.gz"
+assert_eq "refresh when LDpred2 QC column missing" "$(finalize_method_needs_refresh "$sumstat" ldpred2 && echo yes || echo no)" "yes"
+printf 'RSID\tpostEffect\tposterior_qc_pass\nrs1\t0.1\t1\n' | gzip -c > "${sumstat}/augmented_ldpred2.gz"
+assert_eq "no refresh when LDpred2 QC column present" "$(finalize_method_needs_refresh "$sumstat" ldpred2 && echo yes || echo no)" "no"
+
 # Wrapper rejects mixing legacy step names with product flags.
 wrap_cfg=$(mktemp "${tmpdir}/wrap.XXXX.yaml")
 cat > "$wrap_cfg" <<'EOF'

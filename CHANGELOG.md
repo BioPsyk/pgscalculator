@@ -6,6 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-26
+
+### Added
+
+- **Variant list instead of genotypes.** `genotype_variants` points at a SNP list (`chr`, `pos`, `a1`, `a2`, `genotype_id`, `af`, `info`). `prep-genotypes` writes the same per-chromosome variant tables from that file, and minor-allele frequency from `af`, so posteriors can be built where the cohort genotypes are not available. Scoring and benchmark still require `genotypes` and `genotype_manifest`.
+- **Posterior tables in `details/`.** `finalize-output` copies each method's per-chromosome `.snpRes` from `work/posteriors/` and `work/posteriors_ldpred2/` to `details/posteriors/sbayesr/` and `details/posteriors/ldpred2/`, with a `files.tsv` (file, variant rows, bytes). `run_summary.txt` counts them. These are the raw posterior tables, so they stay available after `--cleanup` removes `work/`.
+- **`--ldpred2-qc`** runs the same post-posterior rule (`|Effect| > factor * |B|`) on LDpred2 and writes `scores_ldpred2_qcd.gz`. Opt in with `ldpred2.posterior_qc.enabled`, or the flag. `augmented_ldpred2.gz` gains `posterior_qc_pass` when the QC tables exist. This is separate from the pre-model allelic-SD filter inside LDpred2.
+- **Posterior QC removals.** Variants that fail `|Effect| > factor * |B|` are listed in `work/posteriors_qc_<method>/removed.tsv` and copied to `details/posterior_qc/<method>_removed.tsv`. Columns are chromosome, ID, beta, Effect, `five_x_abs_B` (the threshold `factor * |B|`), and `abs_ratio` (`|Effect| / |B|`).
+
+### Fixed
+
+- **1000 Genomes allele frequency is not used.** `format-sumstat` drops `EAF_1KG`. Effect allele frequency stays the sumstat `EAF` when that value is present, and `filter-variants` fills it from the LD reference when it is missing. sBayesR reads that `EAF` column. A sumstat whose only frequency was `EAF_1KG` previously lost every variant that column did not cover.
+
 ## [2.3.0] - 2026-11-26
 
 ### Added

@@ -1,26 +1,48 @@
 #!/bin/bash
-# pgscalculator v2 - qc-posteriors-sbayesr step
-# Flag mapped sBayesR posteriors with |Effect| > factor * |B| and write a
-# cleaned posterior set for a second scoring branch. Original mapped posteriors
-# are never modified.
+# pgscalculator v2 - post-posterior QC
+# Flag mapped posteriors with |Effect| > factor * |B| and write a cleaned
+# posterior set for a second scoring branch. Original mapped posteriors are
+# never modified. The same rule is used for sBayesR and LDpred2.
 #
-# Opt-in via sbayesr.posterior_qc.enabled (default false).
+# Opt-in via <method>.posterior_qc.enabled (default false), or the product
+# flags --sbayesr-qc / --ldpred2-qc.
 
-check_qc_posteriors_sbayesr_deps() {
+check_qc_posteriors_deps() {
     require_command "awk" "awk is required for posterior QC"
     validate_required_config "CFG" "OUTDIR"
 }
 
+check_qc_posteriors_sbayesr_deps() {
+    check_qc_posteriors_deps
+}
+
 run_qc_posteriors_sbayesr() {
+    run_qc_posteriors "$1" "${2:-}" "sbayesr"
+}
+
+run_qc_posteriors_ldpred2() {
+    run_qc_posteriors "$1" "${2:-}" "ldpred2"
+}
+
+run_qc_posteriors() {
     local sumstat_name="$1"
     local specific_chr="${2:-}"
+    local method="${3:-sbayesr}"
 
-    log_step "Running qc-posteriors-sbayesr for: $sumstat_name"
+    case "$method" in
+        sbayesr|ldpred2) ;;
+        *)
+            log_error "Invalid posterior QC method: '${method}' (expected: sbayesr|ldpred2)"
+            return 1
+            ;;
+    esac
 
-    check_qc_posteriors_sbayesr_deps
+    log_step "Running qc-posteriors-${method} for: $sumstat_name"
 
-    if ! sbayesr_posterior_qc_enabled; then
-        log_info "sbayesr.posterior_qc.enabled is false; skipping qc-posteriors-sbayesr"
+    check_qc_posteriors_deps
+
+    if ! posterior_qc_enabled "$method"; then
+        log_info "${method}.posterior_qc.enabled is false; skipping qc-posteriors-${method}"
         return 0
     fi
 
@@ -30,15 +52,15 @@ run_qc_posteriors_sbayesr() {
     migrate_sumstat_all_step_dirs "$sumstat_dir"
 
     local mapped_dir qcd_dir qc_dir filtered_dir
-    mapped_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "sbayesr")
-    qcd_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_mapped_sbayesr_qcd")
-    qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_sbayesr")
-    filtered_dir=$(get_method_filtered_dir "$sumstat_dir" "sbayesr")
+    mapped_dir=$(get_method_posteriors_mapped_dir "$sumstat_dir" "$method")
+    qcd_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_mapped_${method}_qcd")
+    qc_dir=$(get_sumstat_step_dir "$sumstat_dir" "posteriors_qc_${method}")
+    filtered_dir=$(get_method_filtered_dir "$sumstat_dir" "$method")
     ensure_dir "$qcd_dir"
     ensure_dir "$qc_dir"
 
-    require_dir "$mapped_dir" "Run 'pgscalculator format-posteriors --method sbayesr' first"
-    require_dir "$filtered_dir" "Run 'pgscalculator filter-variants --method sbayesr' first"
+    require_dir "$mapped_dir" "Run 'pgscalculator format-posteriors --method ${method}' first"
+    require_dir "$filtered_dir" "Run 'pgscalculator filter-variants --method ${method}' first"
 
     if [[ -z "$specific_chr" ]] && [[ -n "${CFG_CHROMOSOMES:-}" ]] && [[ "${CFG_CHROMOSOMES}" =~ ^(chr)?[0-9]+$ ]]; then
         specific_chr="${CFG_CHROMOSOMES#chr}"
@@ -53,7 +75,7 @@ run_qc_posteriors_sbayesr() {
     fi
 
     local factor
-    factor=$(sbayesr_posterior_qc_factor)
+    factor=$(posterior_qc_factor "$method")
     log_info "Posterior QC rule: abs(Effect) > ${factor} * abs(B)"
 
     local chromosomes
@@ -73,14 +95,14 @@ run_qc_posteriors_sbayesr() {
         local marker="${qc_dir}/.completed_chr${chr}"
 
         if [[ -n "$specific_chr" ]] && [[ -f "$marker" ]] && [[ "${FORCE:-0}" -ne 1 ]]; then
-            log_info "qc-posteriors-sbayesr chr${chr} already completed. Use --force to re-run."
+            log_info "qc-posteriors-${method} chr${chr} already completed. Use --force to re-run."
             continue
         fi
 
         if [[ ! -f "$mapped_file" ]]; then
             log_warn "chr${chr}: missing mapped posteriors ${mapped_file}"
             echo -e "ID\tA1\tA2\tFreq\tEffect\tSE\tPIP" > "$qcd_file"
-            echo -e "ID\tB\tEffect\tflagged" > "$qc_table"
+            echo -e "ID\tB\tEffect\tflagged\tfive_x_abs_B\tabs_ratio" > "$qc_table"
             echo "mapped_missing" > "${qc_dir}/FAILED_chr${chr}"
             fail_count=$((fail_count + 1))
             continue
@@ -88,7 +110,7 @@ run_qc_posteriors_sbayesr() {
         if [[ ! -f "$matched_file" ]]; then
             log_warn "chr${chr}: missing matched sumstat ${matched_file}"
             echo -e "ID\tA1\tA2\tFreq\tEffect\tSE\tPIP" > "$qcd_file"
-            echo -e "ID\tB\tEffect\tflagged" > "$qc_table"
+            echo -e "ID\tB\tEffect\tflagged\tfive_x_abs_B\tabs_ratio" > "$qc_table"
             echo "matched_missing" > "${qc_dir}/FAILED_chr${chr}"
             fail_count=$((fail_count + 1))
             continue
@@ -113,13 +135,14 @@ run_qc_posteriors_sbayesr() {
     # Always refresh summary from all per-chr QC tables present (works for
     # chromosomes: 22 configs and for SLURM array tasks that finish out of order).
     write_qc_posteriors_summary_from_tables "$qc_dir" "$factor"
+    write_qc_removed_table "$qc_dir"
 
     if [[ -z "$specific_chr" ]]; then
         mark_step_completed "$qc_dir"
     fi
 
     if [[ $fail_count -gt 0 ]]; then
-        log_warn "qc-posteriors-sbayesr had issues for ${fail_count} chromosome(s)"
+        log_warn "qc-posteriors-${method} had issues for ${fail_count} chromosome(s)"
     fi
     log_info "Posterior QC totals (this run): in=${total_in} flagged=${total_flagged} kept=${total_kept}"
     log_info "QC'd posteriors: ${qcd_dir}"
@@ -147,7 +170,7 @@ qc_posteriors_chr() {
     if [[ -z "$geno_col" ]] || [[ -z "$b_col" ]]; then
         log_error "chr${chr}: matched file missing GENO_ID/B columns"
         echo -e "ID\tA1\tA2\tFreq\tEffect\tSE\tPIP" > "$qcd_file"
-        echo -e "ID\tB\tEffect\tflagged" > "$qc_table"
+        echo -e "ID\tB\tEffect\tflagged\tfive_x_abs_B\tabs_ratio" > "$qc_table"
         echo "0 0 0"
         return 1
     fi
@@ -163,7 +186,7 @@ qc_posteriors_chr() {
         }
         FNR==1 {
             print "ID","A1","A2","Freq","Effect","SE","PIP" > qcd
-            print "ID","B","Effect","flagged" > qct
+            print "ID","B","Effect","flagged","five_x_abs_B","abs_ratio" > qct
             next
         }
         {
@@ -171,13 +194,18 @@ qc_posteriors_chr() {
             if (!(id in beta)) {
                 # no matching sumstat beta — keep (cannot flag)
                 print $0 > qcd
-                print id, "NA", effect, 0 > qct
+                print id, "NA", effect, 0, "NA", "NA" > qct
                 n_in++; n_keep++; next
             }
             b=beta[id]
+            ab = (b < 0 ? -b : b)
+            ae = (effect < 0 ? -effect : effect)
             flagged=0
-            if ((effect < 0 ? -effect : effect) > factor * (b < 0 ? -b : b)) flagged=1
-            print id, b, effect, flagged > qct
+            if (ae > factor * ab) flagged=1
+            five = sprintf("%.6g", factor * ab)
+            if (ab == 0) ratio = (ae > 0 ? "Inf" : "0")
+            else ratio = sprintf("%.6g", ae / ab)
+            print id, b, effect, flagged, five, ratio > qct
             n_in++
             if (flagged) n_flag++
             else { print $0 > qcd; n_keep++ }
@@ -227,4 +255,24 @@ write_qc_posteriors_summary_from_tables() {
         total_kept=$((total_kept + $(echo "$counts" | awk '{print $3}')))
     done
     write_qc_posteriors_summary "$qc_dir" "$factor" "$total_in" "$total_flagged" "$total_kept"
+}
+
+# Variants that fail |Effect| > factor * |B|, one row per flagged posterior.
+# five_x_abs_B is the threshold |Effect| is compared with. abs_ratio is |Effect|/|B|.
+write_qc_removed_table() {
+    local qc_dir="$1"
+    local out="${qc_dir}/removed.tsv"
+    local tmp="${out}.tmp.$$"
+    {
+        echo -e "chr\tID\tB\tEffect\tfive_x_abs_B\tabs_ratio"
+        local f base chr
+        for f in "${qc_dir}"/chr*_qc.tsv; do
+            [[ -f "$f" ]] || continue
+            base=$(basename "$f" _qc.tsv)
+            chr="${base#chr}"
+            awk -F'\t' -v OFS='\t' -v chr="$chr" 'NR>1 && $4+0==1 { print chr, $1, $2, $3, $5, $6 }' "$f"
+        done
+    } > "$tmp"
+    mv "$tmp" "$out"
+    log_info "Wrote ${out}"
 }

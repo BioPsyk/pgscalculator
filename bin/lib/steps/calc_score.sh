@@ -46,8 +46,13 @@ run_calc_score() {
             scores_step="scores_ldpred2"
             format_hint="format-posteriors --method ldpred2"
             ;;
+        ldpred2_qcd)
+            mapped_step="posteriors_mapped_ldpred2_qcd"
+            scores_step="scores_ldpred2_qcd"
+            format_hint="qc-posteriors-ldpred2 (requires ldpred2.posterior_qc.enabled or --ldpred2-qc)"
+            ;;
         *)
-            log_error "Invalid calc-score method: '${method}' (expected: sbayesr|sbayesr_qcd|ldpred2)"
+            log_error "Invalid calc-score method: '${method}' (expected: sbayesr|sbayesr_qcd|ldpred2|ldpred2_qcd)"
             exit 1
             ;;
     esac

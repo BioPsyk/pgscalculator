@@ -27,6 +27,7 @@ score_profile_mapped_dir() {
     score_sbayesr|weights_sbayesr) method="sbayesr" ;;
     score_sbayesr_qcd) method="sbayesr_qcd" ;;
     score_ldpred2) method="ldpred2" ;;
+    score_ldpred2_qcd) method="ldpred2_qcd" ;;
     score) method="sbayesr" ;;
     *) echo ""; return 0 ;;
   esac
@@ -37,6 +38,8 @@ score_profile_mapped_dir() {
     fi
   elif [[ "$method" == "sbayesr_qcd" ]]; then
     echo "${base}/posteriors_mapped_sbayesr_qcd"
+  elif [[ "$method" == "ldpred2_qcd" ]]; then
+    echo "${base}/posteriors_mapped_ldpred2_qcd"
   else
     echo "${base}/posteriors_mapped_ldpred2"
   fi
@@ -89,6 +92,15 @@ if [[ "$dir" == "${tmpdir}/sumstats/trait1/work/posteriors_mapped_ldpred2" ]]; t
   echo "- [OK] score_ldpred2 mapped dir"
 else
   echo "- [FAIL] score_ldpred2 mapped dir: got '${dir}'"
+  failures=$((failures + 1))
+fi
+
+mkdir -p "${tmpdir}/sumstats/trait1/work/posteriors_mapped_ldpred2_qcd"
+dir=$(score_profile_mapped_dir "$tmpdir" "trait1" "score_ldpred2_qcd")
+if [[ "$dir" == "${tmpdir}/sumstats/trait1/work/posteriors_mapped_ldpred2_qcd" ]]; then
+  echo "- [OK] score_ldpred2_qcd mapped dir"
+else
+  echo "- [FAIL] score_ldpred2_qcd mapped dir: got '${dir}'"
   failures=$((failures + 1))
 fi
 
