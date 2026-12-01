@@ -1053,8 +1053,8 @@ derive_stats() {
     n_missing_1=$(count_missing_col "${tmpdir}/step1.tsv" "N")
     local n_filled_1
     n_filled_1=$(count_filled_missing "$input" "${tmpdir}/step1.tsv" "N")
-    audit_row "add_sample_size" "$n0" "$n1" "ensure N column (missing_N=${n_missing_1})"
-    change_row "add_sample_size" "N" "$n_filled_1" "rows where N was filled (before missing -> after present)"
+    audit_row "add_sample_size" "$n0" "$n1" "ensure N column (missing_N=${n_missing_1}; ${ADD_SAMPLE_SIZE_SOURCE:-})"
+    change_row "add_sample_size" "N" "$n_filled_1" "rows where N was filled (before missing -> after present; ${ADD_SAMPLE_SIZE_SOURCE:-})"
     
     # Step 2: Filter bad values (first pass - remove NA/invalid before derivation)
     filter_bad_values "${tmpdir}/step1.tsv" "${tmpdir}/step2.tsv" "$removed_tmp" "pass1"
@@ -1120,11 +1120,15 @@ add_sample_size() {
     local output="$2"
     local metadata_file="$3"
     local which_n="$4"
-    
-    # Prefer metadata-derived N when the sumstat file doesn't include N/CaseN/ControlN.
-    # cleaned_metadata.yaml is produced by cleansumstats and includes:
-    # - stats_TotalN
-    # - stats_EffectiveN
+
+    # Column N is the sample size both models read.
+    # effectiveN, first positive value per row:
+    #   1. Neff
+    #   2. 4 * CaseN * ControlN / (CaseN + ControlN)
+    #   3. existing N
+    #   4. stats_EffectiveN
+    # totalN keeps an existing N and fills blanks from stats_TotalN.
+    # cleaned_metadata.yaml supplies the scalar (stats_EffectiveN or stats_TotalN).
     local default_n=""
     if [[ -f "$metadata_file" ]]; then
         case "$which_n" in
@@ -1137,13 +1141,20 @@ add_sample_size() {
         esac
     fi
 
-    awk -F'\t' -v OFS='\t' -v which_n="$which_n" -v default_n="$default_n" '
+    local nsource_file
+    nsource_file=$(mktemp)
+    awk -F'\t' -v OFS='\t' -v which_n="$which_n" -v default_n="$default_n" \
+        -v nsource="$nsource_file" '
+        function is_pos(x) {
+            return (x ~ /^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/ && (x + 0) > 0)
+        }
         NR == 1 {
-            for(i=1; i<=NF; i++) {
+            for (i = 1; i <= NF; i++) {
                 header[i] = $i
-                if($i == "N") n_col = i
-                if($i == "CaseN") case_col = i
-                if($i == "ControlN") ctrl_col = i
+                if ($i == "N") n_col = i
+                if ($i == "Neff") neff_col = i
+                if ($i == "CaseN") case_col = i
+                if ($i == "ControlN") ctrl_col = i
             }
 
             # Ensure an N column exists for downstream steps (e.g., derivations).
@@ -1153,33 +1164,44 @@ add_sample_size() {
                 NF = n_col
             }
 
-            # Print (possibly-augmented) header
             out = header[1]
-            for (i=2; i<=NF; i++) out = out OFS header[i]
+            for (i = 2; i <= NF; i++) out = out OFS header[i]
             print out
             next
         }
         {
-            if ($n_col != "NA" && $n_col != "") {
-                # N already present
-                print
-            } else if (which_n == "effectiveN" && case_col && ctrl_col) {
-                # Calculate effective N: 4 * (cases * controls) / (cases + controls)
-                if ($case_col != "NA" && $ctrl_col != "NA" && $case_col > 0 && $ctrl_col > 0) {
-                    eff_n = 4 * ($case_col * $ctrl_col) / ($case_col + $ctrl_col)
-                        $n_col = eff_n
-                }
-                print
-            } else if (default_n != "" && default_n != "NA" && default_n + 0 > 0) {
-                # Fallback: fill N from metadata
+            source = ""
+            if (which_n == "effectiveN" && neff_col && is_pos($neff_col)) {
+                $n_col = $neff_col
+                source = "neff"
+            } else if (which_n == "effectiveN" && case_col && ctrl_col && is_pos($case_col) && is_pos($ctrl_col)) {
+                $n_col = 4 * ($case_col * $ctrl_col) / ($case_col + $ctrl_col)
+                source = "case_control"
+            } else if (is_pos($n_col)) {
+                source = "existing"
+            } else if (is_pos(default_n)) {
                 $n_col = default_n
-                print
-            } else {
-                # Keep as is
-                print
+                source = "scalar"
             }
+            if (source == "neff") n_neff++
+            else if (source == "case_control") n_cc++
+            else if (source == "existing") n_existing++
+            else if (source == "scalar") n_scalar++
+            else n_unfilled++
+            print
+        }
+        END {
+            printf "neff=%d case_control=%d existing=%d scalar=%d unfilled=%d\n", \
+                n_neff + 0, n_cc + 0, n_existing + 0, n_scalar + 0, n_unfilled + 0 > nsource
         }
     ' "$input" > "$output"
+
+    ADD_SAMPLE_SIZE_SOURCE=""
+    if [[ -s "$nsource_file" ]]; then
+        ADD_SAMPLE_SIZE_SOURCE=$(tr -d '\n' < "$nsource_file")
+        log_info "N source (${which_n}): ${ADD_SAMPLE_SIZE_SOURCE}"
+    fi
+    rm -f "$nsource_file"
 }
 
 force_eaf() {

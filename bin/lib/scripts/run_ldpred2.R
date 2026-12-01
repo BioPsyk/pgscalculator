@@ -271,13 +271,12 @@ sumstats <- sumstats[
     !is.na(chr) & !is.na(pos) & !is.na(beta) & !is.na(beta_se) & beta_se > 0
 ]
 
-# Sample-size handling: prefer the per-variant N column. It is the
-# LDpred2-recommended input (it captures per-variant N variation in
-# meta-analysed sumstats) and is already metadata-filled upstream by
-# filter-variants (add_sample_size). The metadata-derived scalar
-# (--effective-sample-size, or case/control) is only a *fallback* used to fill
-# rows whose per-variant N is missing/invalid (or the whole column when it is
-# absent entirely).
+# Sample-size handling: read column N only. filter-variants (add_sample_size)
+# already resolved it: for effectiveN that is Neff, otherwise
+# 4*CaseN*ControlN/(CaseN+ControlN), otherwise an existing N, and the metadata
+# scalar only for rows with none of those. The scalar passed here
+# (--effective-sample-size, or case/control) fills rows whose N is still
+# missing or invalid.
 eff_n <- argv$effective_sample_size
 n_cases <- argv$n_cases
 n_controls <- argv$n_controls

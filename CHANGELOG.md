@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Allelic SD stop.** Before sBayesR and before the LDpred2 model, variants whose summary-statistic allelic SD disagrees with the LD-reference frequency are counted with the existing LDpred2 rules. At 20% or more, that method stops and does not fit. The tested count, outlier count, and fraction are written to `details/allelic_sd_sbayesr.log` and `details/allelic_sd_ldpred2.log`. A smaller fraction is only recorded there.
 
+### Changed
+
+- **Per-variant sample size.** When `whichn` is `effectiveN`, `filter-variants` writes column `N` from the first positive per-variant source: `Neff`, otherwise `4·CaseN·ControlN/(CaseN+ControlN)`, otherwise an existing `N`. `stats_EffectiveN` fills only rows that have none of those. `whichn: totalN` keeps an existing `N` and fills blanks from `stats_TotalN`. sBayesR and LDpred2 read that `N` column. The row counts for each source are written to the filter log.
+
 ## [2.4.0] - 2026-11-26
 
 ### Added

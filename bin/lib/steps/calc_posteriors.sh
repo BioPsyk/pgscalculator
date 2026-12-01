@@ -345,7 +345,19 @@ format_for_sbayesr() {
     beta_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="B"||$i=="BETA"||$i=="beta") {print i; exit}}')
     se_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="SE"||$i=="se") {print i; exit}}')
     p_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="P"||$i=="p"||$i=="pval") {print i; exit}}')
-    n_col=$(echo "$header" | awk -F"$fs" '{for(i=1;i<=NF;i++) if($i=="N"||$i=="n"||$i=="Neff") {print i; exit}}')
+    # Column N only. filter-variants (add_sample_size) already copied Neff,
+    # the case/control formula, or the metadata scalar into N. A left-to-right
+    # scan of N/n/Neff would ignore that choice when Neff sits further left.
+    n_col=$(echo "$header" | awk -F"$fs" '
+        function findcol(name,    i) {
+            for (i = 1; i <= NF; i++) if ($i == name) return i
+            return 0
+        }
+        {
+            c = findcol("N")
+            if (c) print c
+        }
+    ')
 
     log_debug "Column indices: SNP=$snp_col A1=$a1_col A2=$a2_col FREQ=$freq_col BETA=$beta_col SE=$se_col P=$p_col N=$n_col"
 
