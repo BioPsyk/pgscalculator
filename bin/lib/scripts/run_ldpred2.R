@@ -24,6 +24,7 @@ options(default.nproc.blas = NULL)
     grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1]
 )
 source(file.path(dirname(.run_ldpred2_file), "allelic_sd.R"))
+source(file.path(dirname(.run_ldpred2_file), "ldpred2_chains.R"))
 
 fail_with <- function(marker_file, msg) {
     cat("[ERROR]", msg, "\n", sep = "")
@@ -70,24 +71,6 @@ write_chr_snpres <- function(out_dir, df_chr, beta_chr, postp_chr) {
         )
     }, character(1))
     writeLines(c(hdr, lines), out_file)
-}
-
-get_betas_auto <- function(multi_auto) {
-    keep <- which(vapply(multi_auto, function(auto) {
-        all(auto$path_h2_est > 0, na.rm = TRUE) &&
-            all(auto$path_p_est < 0.5, na.rm = TRUE) &&
-            all(auto$path_p_est > 1e-4, na.rm = TRUE)
-    }, logical(1)))
-    if (length(keep) == 0) {
-        return(list(beta = NULL, postp = NULL, keep = keep))
-    }
-    beta_mat <- sapply(multi_auto[keep], function(auto) auto$beta_est)
-    postp_mat <- sapply(multi_auto[keep], function(auto) auto$postp_est)
-    list(
-        beta = rowMeans(beta_mat),
-        postp = rowMeans(postp_mat),
-        keep = keep
-    )
 }
 
 p <- arg_parser("Run genome-wide LDpred2 on filtered summary statistics")
@@ -604,7 +587,7 @@ if (argv$mode == "inf") {
     }
 }
 
-if (is.null(beta_est) || length(beta_est) != nrow(df_beta)) {
+if (is.null(beta_est) || length(beta_est) != nrow(df_beta) || any(!is.finite(beta_est))) {
     fail_with(failed_ldpred2, "LDpred2 returned an invalid beta vector")
 }
 

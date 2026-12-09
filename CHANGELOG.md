@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Per-variant sample size.** When `whichn` is `effectiveN`, `filter-variants` writes column `N` from the first positive per-variant source: `Neff`, otherwise `4·CaseN·ControlN/(CaseN+ControlN)`, otherwise an existing `N`. `stats_EffectiveN` fills only rows that have none of those. `whichn: totalN` keeps an existing `N` and fills blanks from `stats_TotalN`. sBayesR and LDpred2 read that `N` column. The row counts for each source are written to the filter log.
 
+### Fixed
+
+- **LDpred2-auto drops a chain with missing values.** A chain is kept only when its whole p path, h² path, effect vector, and posterior inclusion probabilities are finite, and the existing bounds still hold (h² > 0, p between 1e-4 and 0.5). Missing path points are no longer ignored. The effects written out are the mean of the remaining chains. If none remain, or the mean is not finite, the job stops and no posterior file is written. Previously one chain with missing effects made every variant `NA` and the job still reported success.
+
 ## [2.4.0] - 2026-11-26
 
 ### Added
