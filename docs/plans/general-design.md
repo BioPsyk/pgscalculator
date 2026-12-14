@@ -16,7 +16,8 @@ Notes:
 - No sorting requirement is imposed for runtime use.
 - The mapfile may include non-key frequency columns used for EAF filling/auditing.
 - Both `pos_b37` and `pos_b38` are always populated from liftover reference files during prep.
-- The mapfile contains **all** LD reference variants that could be lifted over; genotype columns are `NA` where no genotype match, and sumstat columns are `NA` where no sumstat match (per-sumstat step).
+- The prep mapfile contains **all** LD reference variants that could be lifted over; genotype columns are `NA` where no genotype match, and sumstat columns are `NA` where no sumstat match (per-sumstat step).
+- `filter-variants` does not train on a row whose genotype id or genotype alleles are missing. The training set is the sumstat ∩ that method's LD reference ∩ the genotype panel.
 
 ## Genome build handling
 
@@ -169,7 +170,8 @@ step only needs a simple join - no liftover processing required during the main 
    - If `genotype_build == GRCh38`:
      - Match genotypes ↔ augmented LD ref by **chr:pos_b38 + alleles**.
    - Both `pos_b37` and `pos_b38` come from the pre-augmented LD ref.
-   - **All** augmented LD ref variants are kept (left join from LD ref); genotype columns are `NA` where no genotype match.
+   - **All** augmented LD ref variants are kept in the prep map (left join from LD ref); genotype columns are `NA` where no genotype match.
+   - That prep map is not the training set. `filter-variants` drops a row with no genotype id or no genotype alleles.
    - No liftover join needed during this step.
 
 4. **format-sumstat**: Simplified - just split `cleaned_GRCh38.gz` by chromosome.
@@ -178,6 +180,7 @@ step only needs a simple join - no liftover processing required during the main 
 5. **filter-variants**: Match sumstat to variant_map using `pos_b38` (sumstat native coordinates).
    - Both `pos_b37` and `pos_b38` are already populated from prep step.
    - No coordinate conversion needed - direct matching on GRCh38.
+   - A map row with a missing genotype id or missing genotype alleles is not indexed. Training is the sumstat ∩ that method's LD reference ∩ the genotype panel.
 
 6. **calc-score**: Uses `geno_snpid` which is build-independent.
 
@@ -205,7 +208,7 @@ done
 
 ### Genotype ↔ Augmented LD ref matching (prep-inclusion-list)
 
-The mapfile must retain **all** augmented LD ref rows (left join from LD ref). Use a join that keeps every augmented LD ref variant and sets genotype columns to `NA` where no genotype match.
+The prep mapfile must retain **all** augmented LD ref rows (left join from LD ref). Use a join that keeps every augmented LD ref variant and sets genotype columns to `NA` where no genotype match. `filter-variants` later requires a genotype id, so those `NA` rows are not trained.
 
 **For GRCh37 genotypes:**
 ```bash
@@ -252,11 +255,12 @@ If liftover produces few matches (e.g., <10% of genotype variants):
    - Do **not** create a combined prep mapfile during processing.
 2) **sumstat** attaches `sumstat_*` columns via `chr/pos_b38 + alleles` into **chromosome-specific**
    sumstat mapfiles (using the prep `prep/variant_map/chrN.tsv` files).
-3) **sumstat** reduces to the **sumstat intersection of the mapfile** to produce the posterior-input
-   sumstat (same row count as the matched subset, not the full union), and fills missing `EAF`
-   from `ldref_a2freq` during this reduction (allele-aware, no `EAF_1KG`).
-4) **sumstat** applies user-provided inclusion lists (if any), sequentially in this order:
-   genotype list -> sumstat list -> ldref list.
+3) **filter-variants** reduces to the training set: sumstat ∩ that method's LD reference ∩ the genotype panel.
+   A map row with no genotype id is not indexed. The posterior-input sumstat has the matched row count, not the full LD-reference union. Missing `EAF`
+   is filled from `ldref_a2freq` during this reduction (allele-aware, no `EAF_1KG`).
+4) **filter-variants** applies `filters.inclusion_list` when a list file exists. `qc`, `gt`, `ss`, and `ld` are all optional. A key that is omitted, `false`, or a path that is not a file is skipped, so a job can run with no external variant-filter file.
+   - `qc` is applied while the map is indexed, on the panel genotype id.
+   - `gt`, `ss`, and `ld` are applied to each matched sumstat row, in that order: genotype id, sumstat id, LD-reference id.
 5) **filter-variants** runs the following sub-steps:
    - Ensure N is present (from sumstat or metadata fallback).
    - Filter bad values (pass1) before derivations:
@@ -312,13 +316,11 @@ Each chromosome process should only load its corresponding `prep/variant_map/chr
 2) Attach `sumstat_*` columns using `chr/pos_b38 + alleles` to match against the variant_map.
    - Sumstat uses native GRCh38 coordinates; variant_map has `pos_b38` from prep.
 3) Fill missing sumstat `EAF` from mapfile `ldref_a2freq` when needed (allele-aware).
-4) The mapfile row set is unchanged (all LD ref liftover variants); sumstat_* columns are attached, `NA` where no sumstat match.
+4) The prep mapfile still holds every liftover LD-reference variant. Training does not. `filter-variants` indexes only rows with a genotype id, so a variant with no panel match is not trained. Sumstat columns are `NA` where a kept row has no sumstat match.
 5) Apply **user-provided variant inclusion lists** (optional):
-   - Users may provide **three separate inclusion lists**, one for each ID space:
-     `gt` (genotype), `ss` (sumstat), and `ld` (ldref).
-   - If multiple lists are provided, apply them sequentially in this order: genotype -> sumstat -> ldref.
-   - Filter the sumstat **after** the mapfile reduction (i.e., after reducing to the sumstat intersection of the mapfile).
-   - The filter should be applied to the **posterior input sumstat file**.
+   - `filters.inclusion_list` has four keys: `qc` and `gt` (panel genotype id), `ss` (sumstat id), and `ld` (LD-reference id). These lists are not the genotype panel.
+   - `qc` is applied while the map is indexed. `gt`, `ss`, and `ld` are applied afterwards, in that order, to the matched sumstat rows.
+   - A missing list file is skipped. Omit a key, or set it to `false`, to leave that filter off.
 
 ## Runtime usage (ID conversions)
 All downstream conversions use the mapfile directly (no chr/pos matching at this stage):
@@ -353,26 +355,23 @@ Source ideas consistent with the mapfile plan:
 
 ### Genotype-based MAF (computed in prep)
 
-MAF is always computed from the actual genotype data during `--steps prep`, using plink2
-`--freq` per chromosome on variants present in the variant map. The output is stored in
-`prep/references/maf_computed.tsv` (format: `GENO_ID\tMAF`) and is reused across all
-sumstat runs.
+MAF for the augmented sumstat is written once during `--steps prep` to
+`prep/references/maf_computed.tsv` (`GENO_ID`, `MAF`) and reused across sumstat runs.
+When the genotype panel comes from plink files, prep runs plink2 `--freq` per chromosome
+on variants in the variant map. When `genotype_variants` is set, the same file is filled
+from that table's `af` column as `min(af, 1-af)`, and plink `--freq` is not run.
+The models still train on the LD-reference frequency and the sumstat EAF.
 
 **Rationale for removing user-provided MAF files:**
 
 In v1, the pipeline accepted an optional user-provided `maf_file` (and `info_file`) as
 reference files for filtering. This created several problems:
 
-1. **Redundancy:** Since we now always have the actual genotype data available (required
-   for scoring), we can compute MAF directly from it. A user-supplied MAF file would be
-   at best redundant and at worst inconsistent with the genotypes being scored.
+1. **Redundancy:** When the cohort genotypes are on this machine, MAF comes from plink `--freq`. When they are not, `genotype_variants` supplies `af`. `filter-variants` and the benchmark do not read a user MAF file.
 2. **Consistency:** The benchmark step already computes MAF on-the-fly via plink2 `--maf`.
    By computing MAF once in prep, all downstream consumers (augmented sumstat, benchmark)
    use the same genotype-derived values.
-3. **Simplicity:** Removing the `references.maf_file` and `filters.maf_threshold` config
-   options eliminates a source of user error. MAF filtering for the benchmark is handled
-   by `benchmark.maf_threshold` (plink2 `--maf`), and the augmented sumstat reports
-   genotype-derived MAF for auditing.
+3. **What the steps use:** `filter-variants` does not read `references.maf_file`, `references.info_file`, `filters.maf_threshold`, or `filters.info_threshold`. Benchmark MAF filtering is `benchmark.maf_threshold` (plink2 `--maf`). The augmented sumstat reports the prep MAF.
 4. **EAF vs MAF:** EAF (effect allele frequency) from the sumstat or LD reference is used
    for statistical derivations (B/SE from Z/N/EAF). MAF (minor allele frequency) is a
    separate concept used for QC and reporting. Computing MAF from genotypes keeps these
@@ -388,8 +387,8 @@ When `genotype_variants` is set, `maf_computed.tsv` comes from that file's `af` 
 
 | Use case | Source | Location |
 |----------|--------|----------|
-| **augmented_sumstat.gz MAF column** | Genotype-based MAF (prep) | `prep/references/maf_computed.tsv` |
-| **augmented_sumstat.gz MAF fallback** | LD reference EAF | `prep/references/ldref_eaf.tsv` |
+| **augmented_<method>.gz MAF column** | Prep MAF (plink `--freq`, or `min(af, 1-af)` from `genotype_variants`) | `prep/references/maf_computed.tsv` |
+| **augmented_<method>.gz MAF fallback** | LD reference EAF | `prep/references/ldref_eaf.tsv` |
 | **Benchmark MAF filter** | plink2 `--maf` on genotypes (on-the-fly) | `benchmark.maf_threshold` config |
 | **EAF for B/SE derivation** | Sumstat EAF or LD reference EAF | `filter-variants` step |
 
@@ -398,6 +397,8 @@ When `genotype_variants` is set, `maf_computed.tsv` comes from that file's `af` 
 Variant filtering in v2 uses only:
 - **ID-based inclusion lists** (`filters.inclusion_list.qc/gt/ss/ld`): optional per-sumstat
   id filters, applied during `filter-variants`. These lists are not the genotype panel.
+  `qc` is applied while the map is indexed. `gt`, `ss`, and `ld` follow, in that order.
+  A missing file is skipped, so a job can run with no external variant-filter file.
   See the README section "Variant lists".
 - **Quality filters** (`filter_bad_values`): removes variants with missing/zero B, SE, or
   boundary EAF values.
@@ -419,7 +420,7 @@ per submission via `methods:` in config or `--methods` on the CLI (`sbayesr`,
 | Track | Prep | Per-sumstat filter dir | Weights step | Mapped posteriors dir |
 |-------|------|------------------------|--------------|------------------------|
 | sBayesR | `prep-ldref`, `prep-inclusion-list` | `work/filtered_sbayesr/` (legacy: `work/filtered/`) | `calc-posteriors` + `format-posteriors` (+ optional `qc-posteriors-sbayesr`) | `work/posteriors_mapped/` |
-| LDpred2 | `prep-ldref-ldpred2`, `prep-inclusion-list-ldpred2` | `work/filtered_ldpred2/` | `calc-ldpred2` + `format-posteriors` (single genome-wide job) | `work/posteriors_mapped_ldpred2/` |
+| LDpred2 | `prep-ldref-ldpred2`, `prep-inclusion-list-ldpred2` | `work/filtered_ldpred2/` | `calc-ldpred2` + `format-posteriors` (single genome-wide job; optional `qc-posteriors-ldpred2`) | `work/posteriors_mapped_ldpred2/` |
 
 #### sBayesR posterior QC and dual scores (opt-in)
 
@@ -438,9 +439,11 @@ When `sbayesr.posterior_qc.enabled: true`, after `format-posteriors` the pipelin
 3. **`augmented_sbayesr.gz`** gains column `posterior_qc_pass` (`1` kept, `0` flagged,
    `NA` if the variant had no posterior).
 
-Default is `enabled: false` (bit-identical to runs without QC). LDpred2 has no QC
-branch in this version; naming stays method-explicit (`*_sbayesr*`) so an LDpred2
-QC path can be added later without reviving generic `scores.gz` aliases.
+Default is `enabled: false` (bit-identical to runs without QC). LDpred2 has the same
+opt-in branch: `ldpred2.posterior_qc.enabled` or `--ldpred2-qc` runs `qc-posteriors-ldpred2`
+with the same `|Effect| > factor · |B|` rule, writes `work/posteriors_mapped_ldpred2_qcd/`
+and `scores_ldpred2_qcd.gz`, and adds `posterior_qc_pass` to `augmented_ldpred2.gz` when
+those tables exist. Names stay method-explicit. There are no `scores.gz` aliases.
 
 There are **no** back-compat symlinks `scores.gz` / `bench_score.gz` /
 `augmented_sumstat.gz` — use the per-method filenames directly.
@@ -469,6 +472,14 @@ complete. See `README.md` §Incremental runs.
 
 ### Per-method failure isolation
 
+### Allelic SD, sample size, and LDpred2-auto chains
+
+Before sBayesR and before the LDpred2 model, variants whose summary-statistic allelic SD disagrees with the LD-reference frequency are counted with the LDpred2 rules. At 20% or more, that method stops and does not fit. The tested count, outlier count, and fraction are written to `details/allelic_sd_sbayesr.log` and `details/allelic_sd_ldpred2.log`. A smaller fraction is only recorded.
+
+When `whichn` is `effectiveN`, `filter-variants` writes column `N` from the first positive per-variant source: `Neff`, otherwise `4·CaseN·ControlN/(CaseN+ControlN)`, otherwise an existing `N`. `stats_EffectiveN` fills only rows that have none of those. `whichn: totalN` keeps an existing `N` and fills blanks from `stats_TotalN`. sBayesR and LDpred2 read that `N` column.
+
+An LDpred2-auto chain is kept only when every stored point of its h² path and p path is finite, every effect and posterior inclusion probability is finite, h² > 0, and p is between 1e-4 and 0.5. One missing path point drops the chain. The effects written out are the mean of the remaining chains. If none remain, or the mean is not finite, the job stops and no posterior file is written.
+
 If LDpred2 fails entirely, sBayesR and benchmark outputs are still produced.
 `scores_ldpred2.gz` may be header-only and `augmented_ldpred2.gz` is simply not written
 until a successful LDpred2 run populates `posteriors_mapped_ldpred2/`. The sBayesR
@@ -485,6 +496,7 @@ outputs (`augmented_sbayesr.gz`, `scores_sbayesr.gz`) are independent and unaffe
 ├── scores_sbayesr.gz        # User output: sBayesR PGS scores (full posteriors)
 ├── scores_sbayesr_qcd.gz    # User output: sBayesR PGS after posterior QC (when enabled)
 ├── scores_ldpred2.gz        # User output: LDpred2 PGS scores (when method run)
+├── scores_ldpred2_qcd.gz    # User output: LDpred2 PGS after posterior QC (when enabled)
 ├── bench_score_sbayesr.gz   # User output: sBayesR benchmark PGS scores
 ├── bench_score_ldpred2.gz   # User output: LDpred2 benchmark PGS scores (when run)
 ├── variant_map.gz           # User output: variant map (RSID as col1; sBayesR map)
@@ -501,6 +513,9 @@ outputs (`augmented_sbayesr.gz`, `scores_sbayesr.gz`) are independent and unaffe
     ├── posteriors_mapped_sbayesr_qcd/  # sBayesR mapped posteriors after QC (when enabled)
     ├── posteriors_qc_sbayesr/          # QC tables / summary (when enabled)
     ├── posteriors_mapped_ldpred2/
+    ├── posteriors_mapped_ldpred2_qcd/  # LDpred2 mapped posteriors after QC (when enabled)
+    ├── posteriors_qc_ldpred2/          # LDpred2 QC tables / summary (when enabled)
+    ├── scores_ldpred2_qcd/  #   Per-chr LDpred2 QC'd score files
     ├── scores/              #   Per-chr sBayesR score files (full; legacy dir name)
     ├── scores_sbayesr_qcd/  #   Per-chr sBayesR QC'd score files
     ├── scores_ldpred2/      #   Per-chr LDpred2 score files
@@ -537,7 +552,7 @@ set.
 RSID  EffectAllele  OtherAllele  B  SE  Z  P  EAF  MAF  postEffect  benchEffect  [posterior_qc_pass]
 
 # augmented_ldpred2.gz (adds the LDpred2 posterior inclusion probability):
-RSID  EffectAllele  OtherAllele  B  SE  Z  P  EAF  MAF  postEffect  postp_ldpred2  benchEffect
+RSID  EffectAllele  OtherAllele  B  SE  Z  P  EAF  MAF  postEffect  postp_ldpred2  benchEffect  [posterior_qc_pass]
 ```
 
 - **From sumstat:** `RSID`, `EffectAllele`, `OtherAllele`, `B`, `SE`, `Z`, `P` — read from that method's per-chr matched files (`work/filtered_<method>/chr*_matched.tsv`).
@@ -558,8 +573,8 @@ low and independent of the original sumstat size.
 
 ### scores_sbayesr.gz / scores_sbayesr_qcd.gz / scores_ldpred2.gz
 
-One gzipped score file per posterior method (v2.2). When sBayesR posterior QC is
-enabled, `scores_sbayesr_qcd.gz` is also written (variants failing
+One gzipped score file per posterior method (v2.2). When that method's posterior QC is
+enabled, `scores_sbayesr_qcd.gz` or `scores_ldpred2_qcd.gz` is also written (variants failing
 `|Effect| > factor · |B|` excluded from scoring).
 
 **Schema (each file):**
@@ -689,8 +704,8 @@ So:
 
 Concrete steps inside **finalize**:
 
-- **combine-scores:** Merge per-chr `work/scores/chr*.sscore` → `scores.gz`.
-- **finalize-output:** Create `bench_score.gz`, build `augmented_sumstat.gz` (reads per-chr posteriors and matched files directly), `variant_map.gz`, copy config, run summary, stepwise details.
+- **combine-scores:** Merge per-chr score files into `scores_<method>.gz`, and into `scores_<method>_qcd.gz` when posterior QC is on.
+- **finalize-output:** Create `bench_score_<method>.gz` and `augmented_<method>.gz` (reads per-chr posteriors and matched files directly), `variant_map.gz`, copy config, run summary, stepwise details.
 
 #### Joins in the finalize step
 
@@ -769,9 +784,9 @@ Recommendation: **Option B** — keep `--steps score` meaning “score + finaliz
 
 5. **No posteriors_combined file** — **Implemented.** Per-chr posterior files (`posteriors_mapped/chr*.snpRes`) are read directly during the augmented_sumstat join. No intermediate `posteriors_combined.tsv` is created; the per-chr work files serve as the source of truth.
 
-6. **Output file naming** — **Implemented.** `scores.gz` (not `.tsv.gz`), `variant_map.gz` (not `.tsv.gz`), `augmented_sumstat.gz`, `bench_score.gz`.
+6. **Output file naming** — **Implemented.** Per method: `scores_<method>.gz`, `scores_<method>_qcd.gz` when posterior QC is on, `bench_score_<method>.gz`, `augmented_<method>.gz`, and `variant_map.gz`. The old names `scores.gz`, `augmented_sumstat.gz`, and `bench_score.gz` are not written.
 
-7. **Clean output directory** — **Implemented.** Only user-facing outputs at sumstat root (`augmented_sumstat.gz`, `scores.gz`, `bench_score.gz`, `variant_map.gz`, `details/`). All intermediate work files are under `work/` (including `work/benchmark/` for benchmark per-chr work directories).
+7. **Clean output directory** — **Implemented.** Only those user-facing files sit at the sumstat root, plus `details/`. Intermediate files are under `work/`, including `work/benchmark_sbayesr/` and `work/benchmark_ldpred2/`.
 
 ## SLURM submission system (`--sbatch`)
 
@@ -951,8 +966,8 @@ The driver job:
 ./pgscalculator.sh --config config.yaml --steps prep --sbatch
 
 # Step 2: Per-sumstat (can submit many in parallel; each gets its own driver job)
-./pgscalculator.sh --config config.yaml --steps sumstat,weights,score -i /path/to/sumstat_814 --sbatch
-./pgscalculator.sh --config config.yaml --steps sumstat,weights,score -i /path/to/sumstat_815 --sbatch
+./pgscalculator.sh --config config.yaml --steps sumstat,weights,score,finalize -i /path/to/sumstat_814 --sbatch
+./pgscalculator.sh --config config.yaml --steps sumstat,weights,score,finalize -i /path/to/sumstat_815 --sbatch
 # ... etc
 ```
 
@@ -961,17 +976,16 @@ The driver job:
 ## Criteria checklist
 - Mapfile uses a single `chr` with **dual position columns** (`pos_b37`, `pos_b38`) for build support.
 - Mapfile contains all three source SNP IDs and their allele columns.
-- Prep step is sumstat-agnostic; mapfile contains all LD ref liftover variants (genotype columns NA where no match).
+- Prep step is sumstat-agnostic; the prep mapfile contains all LD ref liftover variants (genotype columns NA where no match). Training is the sumstat ∩ that method's LD reference ∩ the genotype panel.
 - Prep step supports **GRCh38 genotypes** via pre-augmented LD reference (liftover done once in `prep-ldref`).
 - Matching is always by **chr:pos + alleles** (using appropriate position column based on genotype build).
 - SNP inclusion lists are always derived from the mapfile (prep or sumstat mapfile).
 - Sumstat step attaches `sumstat_*` via `chr/pos_b38 + alleles` (native GRCh38 coordinates).
 - Sumstat `EAF` is filled only from LD reference EAF (`ldref_a2freq`) when missing;
   `EAF_1KG` is not used.
-- No user-provided MAF/INFO reference files: MAF is always computed from genotypes
-  during prep; variant filtering uses only ID-based inclusion lists (`ss`, `ld`, `gt`).
+- Prep MAF is plink2 `--freq`, or `min(af, 1-af)` from `genotype_variants`. `filter-variants` does not apply a user MAF or INFO file. Inclusion lists are optional `qc`, `gt`, `ss`, and `ld`; a missing file is skipped.
 - Conversions to/from LD reference and genotype IDs only use the mapfile.
 - Final output includes the full mapfile (`variant_map.gz`) with both position columns.
-- Output files (v2.2): one `augmented_<method>.gz` **per posterior method** (restricted to that method's LD-ref variant set), each with RSID + sumstat effect columns + EAF + MAF + postEffect (+ `postp_ldpred2` for LDpred2) + benchEffect (+ `posterior_qc_pass` for sBayesR when QC enabled). `scores_sbayesr.gz` / optional `scores_sbayesr_qcd.gz` / `scores_ldpred2.gz`; `bench_score_<method>.gz`; `variant_map.gz` has RSID (liftover-derived) as col1 and **all LD ref liftover variants**, with genotype/sumstat columns NA where no match. No back-compat `scores.gz` / `augmented_sumstat.gz` aliases.
+- Output files (v2.2): one `augmented_<method>.gz` **per posterior method** (restricted to that method's trained variant set), each with RSID + sumstat effect columns + EAF + MAF + postEffect (+ `postp_ldpred2` for LDpred2) + benchEffect (+ `posterior_qc_pass` when that method's QC tables exist). `scores_sbayesr.gz` / `scores_ldpred2.gz`, and `scores_<method>_qcd.gz` when posterior QC is on; `bench_score_<method>.gz`; `variant_map.gz` has RSID (liftover-derived) as col1. The prep map still lists LD-reference rows whose genotype columns are NA; those rows are not trained. No back-compat `scores.gz` / `augmented_sumstat.gz` aliases.
 - Scoring uses posteriors file only (no separate inclusion list for scoring).
 - Benchmark: LD pruning + MAF filter + plink --score with observed effects; benchmark weights/scores as in v1-style.
