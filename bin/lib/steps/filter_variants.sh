@@ -40,13 +40,12 @@ prepare_qc_id_list() {
 }
 
 # Resolve filters.inclusion_list.qc into a one-column file under $1.
-# Prints the file path, or nothing when the list is unset. Returns 1 if the
-# configured path is missing.
+# Prints the file path, or nothing when the list is unset or the file is missing.
 resolve_qc_id_list() {
     local dest_dir="$1"
     local src="${CFG_FILTERS_INCLUSION_LIST_QC:-}"
 
-    if [[ -z "$src" || "${src,,}" == "false" || "$src" == "NA" ]]; then
+    if [[ -z "$src" || "${src,,}" == "false" || "$src" == "NA" || ! -f "$src" ]]; then
         return 0
     fi
 

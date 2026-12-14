@@ -10,9 +10,9 @@ input: /path/to/cleansumstats/output
 outdir: /path/to/output
 genodir: /path/to/genotypes
 genofile: /path/to/genotype_manifest.tsv
-# Variant list instead of genodir/genofile. Enough for prep and posteriors on a
-# machine that does not have the cohort genotypes. Columns:
-# chr, pos, a1, a2, genotype_id, af, info
+# The genotype panel, instead of genodir/genofile. See README.md, "Variant lists".
+# Enough for prep and posteriors where the cohort genotypes are not available.
+# Columns: chr, pos, a1, a2, genotype_id, af. An info column is ignored.
 # Scoring and benchmark still require genodir and genofile.
 #genotype_variants: /path/to/genotype_variants.tsv
 lddir: /path/to/ld_reference
@@ -24,11 +24,11 @@ genotype_build: GRCh37
 # Pre-sorted on column 1 with LC_ALL=C
 liftover_reference: /path/to/references/liftover/dbsnp_cleansumstat_reference_GRCh37_GRCh38.txt.gz
 
-# Variant inclusion lists (optional). qc is the custom QC set of genotype ids
-# (one id per line, or a genotype_variants table). Often an AF/INFO QC of the
-# genotype panel. Omit it when that panel is already the QC'd set.
-# Training still requires the genotype panel: LD-reference variants with no
-# genotype match are not sent to sBayesR or LDpred2.
+# Optional per-sumstat id filters. See README.md, "Variant lists".
+# These lists narrow one sumstat. They do not replace genotype_variants,
+# and they do not rebuild prep. qc is one genotype id per line, or a table
+# with a genotype_id column. Omit a list when the panel is already the set
+# that should be trained.
 filters:
   inclusion_list:
     gt: /path/to/genotype_snpids.txt

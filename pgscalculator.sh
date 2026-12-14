@@ -2078,11 +2078,17 @@ if [[ -n "$genotype_variants_container" ]]; then
 fi
 
 # Copy parameters from user's config (skip path keys and references section - handled separately)
+# filters: is rewritten below when an inclusion list is mounted, so the
+# container config must not also keep the host path. The runtime parser
+# keeps the first match.
 awk '
-  BEGIN { in_references = 0 }
+  BEGIN { in_references = 0; in_filters = 0 }
   /^references:/ { in_references = 1; next }
   /^[a-zA-Z]/ && in_references { in_references = 0 }
   in_references { next }
+  /^filters:/ { in_filters = 1; next }
+  /^[a-zA-Z]/ && in_filters { in_filters = 0 }
+  in_filters { next }
   !/^(ld_reference|genotypes|genotype_manifest|genotype_variants|outdir|input|lddir|genodir|genofile|genotype_build|liftover_reference):/ {
     print
   }
@@ -2280,9 +2286,6 @@ if [[ -n "$cfg_inclusion_gt" || -n "$cfg_inclusion_ss" || -n "$cfg_inclusion_ld"
     inclusion_qc_container="/pgscalculator/references/inclusion_qc.tsv"
     mount_opts="${mount_opts} ${mountflag} ${inclusion_qc_host}:${inclusion_qc_container}"
     echo "    qc: ${inclusion_qc_container}" >> "${config_yaml_host}"
-  elif [[ -n "$cfg_inclusion_qc" ]]; then
-    >&2 echo "Error: filters.inclusion_list.qc file not found: $cfg_inclusion_qc"
-    exit 1
   fi
 fi
 

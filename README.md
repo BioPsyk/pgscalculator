@@ -81,7 +81,8 @@ input: /path/to/cleansumstats/output
 outdir: /path/to/output
 genodir: /path/to/genotypes
 genofile: /path/to/genotype_manifest.tsv
-# Or, instead of genodir/genofile, a variant list for prep and posteriors:
+# Panel when the dosages are not on this machine.
+# See Configuration, "Variant lists".
 #genotype_variants: /path/to/genotype_variants.tsv
 lddir: /path/to/ld_reference
 
@@ -91,8 +92,8 @@ genotype_build: GRCh37
 # Liftover reference file (required for dual-position mapfile)
 liftover_reference: /path/to/references/liftover/dbsnp_cleansumstat_reference_GRCh37_GRCh38.txt.gz
 
-# Variant inclusion lists (optional). qc is a custom QC list of genotype ids.
-# Training always requires a genotype match; qc narrows that set further.
+# Optional per-sumstat id filters. Not a substitute for the panel.
+# See Configuration, "Variant lists".
 filters:
   inclusion_list:
     gt: /path/to/genotype_snpids.txt
@@ -233,7 +234,7 @@ pgscalculator v2.4.0
 
 | Step | Command | Description |
 |------|---------|-------------|
-| 1 | `prep-genotypes` | Extract variant IDs from genotype .pvar files |
+| 1 | `prep-genotypes` | Read the genotype panel from plink files, or from `genotype_variants` |
 | 2 | `prep-ldref` | Augment sBayesR LD reference with dual positions (GRCh37/38) via liftover |
 | 2b | `prep-ldref-ldpred2` | Validate LDpred2 LD RDS set and export `prep/ldref_ldpred2/map.tsv` (opt-in) |
 | 3 | `prep-inclusion-list` | Create sBayesR variant map + inclusion list + compute MAF |
@@ -412,7 +413,7 @@ input: /path/to/cleansumstats/output
 outdir: /path/to/output
 genodir: /path/to/genotypes
 genofile: /path/to/genotype_manifest.tsv
-# Or, instead of genodir/genofile, a variant list for prep and posteriors:
+# Panel when the dosages are not on this machine. See "Variant lists" below.
 #genotype_variants: /path/to/genotype_variants.tsv
 lddir: /path/to/ld_reference
 
@@ -423,8 +424,8 @@ genotype_build: GRCh37
 # Pre-sorted on column 1 with LC_ALL=C
 liftover_reference: /path/to/references/liftover/dbsnp_cleansumstat_reference_GRCh37_GRCh38.txt.gz
 
-# Variant inclusion lists (optional). qc is a custom QC list of genotype ids.
-# Training always requires a genotype match; qc narrows that set further.
+# Optional per-sumstat id filters. Not a substitute for the panel.
+# See "Variant lists" below.
 filters:
   inclusion_list:
     gt: /path/to/genotype_snpids.txt
@@ -475,6 +476,33 @@ slurm:
   score:              { mem: 10g, cpus: 4, time: '0:30:00', max_parallel: 22 }
   finalize:           { mem: 16g, cpus: 1, time: '1:00:00' }
 ```
+
+### Variant lists
+
+Two config keys take a file of variants. They are used at different steps.
+
+**`genotype_variants` is the genotype panel.** Set it instead of `genodir` and `genofile` when this machine does not have the cohort dosages. `prep-genotypes` then reads this file and does not open the plink files. It writes the same per-chromosome tables as the plink path (`chr:pos`, alleles, id) and writes `prep/references/maf_computed.tsv`. Scoring and benchmark still require `genodir` and `genofile`. A different file is a different panel, so prep has to be run again.
+
+The panel is the set of variants that can be trained. It is not itself the training set. `filter-variants` keeps the variants that are in the sumstat, in that method's LD reference, and on the panel. sBayesR and LDpred2 use different LD references, so the same panel produces two training sets.
+
+Required columns are `chr`, `pos`, `a1`, `a2`, `genotype_id`, and `af`. A column named `info` may be present; prep does not read it.
+
+| Column | Purpose |
+|--------|---------|
+| `chr`, `pos`, `a1`, `a2` | Join key against each method's LD reference. The join is position plus alleles, including swapped alleles and strand complements. An rsid-only file cannot make that join. |
+| `genotype_id` | The panel's own variant id, the same field a plink bim or pvar keeps apart from the coordinate. Posterior weights are rewritten onto this id, so the genotype files used at scoring can find the variant. The value is often an rsid. It is still the panel id, kept separate from the LD-reference rsid. |
+| `af` | Panel allele frequency. Prep stores the minor allele frequency, `min(af, 1-af)`, in `maf_computed.tsv`, which is where `plink --freq` would have written it. sBayesR and LDpred2 train on the LD-reference frequency and the sumstat EAF. Finalize copies this MAF into `augmented_<method>.gz`. If the file is missing, finalize fills MAF from the LD-reference frequency. |
+
+**`filters.inclusion_list` narrows one sumstat.** `filter-variants` applies it on top of the sumstat, that method's LD reference, and the panel. It does not replace the panel, and it does not rebuild prep. Omit a key, or set it to `false`, to leave that filter off.
+
+| Key | A variant is kept when this id is on the list |
+|-----|------------------------------------------------|
+| `qc` | panel `genotype_id` |
+| `gt` | panel `genotype_id` |
+| `ss` | sumstat id |
+| `ld` | LD-reference id |
+
+`qc` is one id per line, or a table with a header column named `genotype_id`, `GENO_ID`, `id`, `ID`, `rsid`, `RSID`, or `SNP`. `gt`, `ss`, and `ld` use the first column, one id per line. A usual `qc` file is a subset of the panel, for example the variants one method kept, used to retrain the other method on that same set. To make a subset the panel for every sumstat in the run, cut it into a new `genotype_variants` file and run prep again.
 
 ## Testing
 

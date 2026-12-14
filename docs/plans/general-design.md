@@ -382,6 +382,8 @@ The same rationale applies to the `info_file` config: INFO scores are properties
 genotype imputation and are not needed when working with directly genotyped variants or
 when the user provides explicit variant inclusion lists.
 
+When `genotype_variants` is set, `maf_computed.tsv` comes from that file's `af` column (`min(af, 1-af)`) instead of plink `--freq`. The models still train on the LD-reference frequency and the sumstat EAF. How this panel differs from `filters.inclusion_list` is in the README section "Variant lists".
+
 ### MAF sources by use case
 
 | Use case | Source | Location |
@@ -394,8 +396,9 @@ when the user provides explicit variant inclusion lists.
 ### Variant filtering (v2)
 
 Variant filtering in v2 uses only:
-- **ID-based inclusion lists** (`filters.inclusion_list.gt/ss/ld`): user-provided lists of
-  variant IDs to keep, applied during `filter-variants`.
+- **ID-based inclusion lists** (`filters.inclusion_list.qc/gt/ss/ld`): optional per-sumstat
+  id filters, applied during `filter-variants`. These lists are not the genotype panel.
+  See the README section "Variant lists".
 - **Quality filters** (`filter_bad_values`): removes variants with missing/zero B, SE, or
   boundary EAF values.
 - **Benchmark MAF threshold** (`benchmark.maf_threshold`): applied only during the benchmark
